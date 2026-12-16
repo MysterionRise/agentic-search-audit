@@ -2,6 +2,7 @@
 
 import logging
 from datetime import datetime
+from html import escape
 from pathlib import Path
 
 from ..core.comparison import ComparisonResult
@@ -33,6 +34,10 @@ class ComparisonReportGenerator:
             f.write(f"**{r.site_a_name}** vs **{r.site_b_name}**\n\n")
             f.write(f"**Date:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
             f.write(f"**Queries Compared:** {len(r.query_comparisons)}\n\n")
+
+            if r.requested_queries is not None and not r.query_comparisons:
+                f.write("No shared queries have valid judgments on both sites.\n")
+                return
 
             # Overall winner
             f.write("## Overall Results\n\n")
@@ -116,6 +121,15 @@ class ComparisonReportGenerator:
             "advanced_features": "Advanced Features",
             "error_handling": "Error Handling",
         }
+
+        if r.requested_queries is not None and not r.query_comparisons:
+            path.write_text(
+                "<!DOCTYPE html><title>Search comparison</title>"
+                f"<h1>{escape(r.site_a_name)} and {escape(r.site_b_name)}</h1>"
+                "<p>No shared queries have valid judgments on both sites.</p>",
+                encoding="utf-8",
+            )
+            return
 
         # Build dimension rows
         dim_rows = ""

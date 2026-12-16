@@ -185,6 +185,7 @@ class SearchQualityJudge:
             from ..core.types import DimensionDiagnosis
 
             judge_score = JudgeScore(
+                status="failed",
                 query_understanding=DimensionDiagnosis(score=0, diagnosis="LLM evaluation failed"),
                 results_relevance=DimensionDiagnosis(score=0, diagnosis="LLM evaluation failed"),
                 result_presentation=DimensionDiagnosis(score=0, diagnosis="LLM evaluation failed"),

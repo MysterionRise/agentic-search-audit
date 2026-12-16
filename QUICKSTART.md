@@ -42,16 +42,20 @@ uv run search-audit --site nike --output runs/nike-today # choose the output dir
 uv run search-audit --site nike --resume                 # continue the latest run
 ```
 
-Run from the repository root: `--site NAME` resolves `configs/sites/NAME.yaml` and
-`data/queries/NAME.json` relative to the current directory. Sites without a query file
-(asos, carrefour, decathlon, douglas, fnac, hm, ikea, laredoute, marksandspencer,
-mediamarkt, otto, primark, sephora-uk, zara) need `--queries`, for example
-`--queries data/queries/queries_de.json`.
+Run from the repository root. The audit starts with up to ten catalog queries for the selected storefront and language. A matching site pack works offline. For an unfamiliar URL the audit reads the homepage's product data and catalog links. A blocked or JavaScript-only homepage may need an explicit query file.
+
+```bash
+uv run search-audit --url https://www.gucci.com/us/en/ --dry-run
+uv run search-audit --site corning --dry-run --output runs/corning-preview
+uv run search-audit --site corning --queries runs/corning-preview/generated_queries.json
+```
+
+Use `--locale` to specify the storefront language and market when needed. Use `--queries FILE` to run an entire authored suite, including deliberate cross-language or negative tests.
 
 Other flags: `--url` for an ad-hoc site with the default config, `--config` to replace
 `configs/default.yaml`, `--seed`, `--vision` (vision-first extraction), `--pdf`,
-`--log-level DEBUG`, `--ignore-robots`, `--auto-generate [--dry-run]` to generate queries
-from the homepage, `--compare SITE_A SITE_B` for a side-by-side run.
+`--log-level DEBUG`, `--ignore-robots`, `--auto-generate [--dry-run]` to rank catalog terms
+with the configured LLM, `--compare SITE_A SITE_B` for a side-by-side run.
 
 ## 4. Read the results
 

@@ -265,4 +265,14 @@ cost of an LLM call per query.
   `experimental_vision_click` there.
 - Anti-bot vendors can fingerprint CDP (`Runtime.enable`); the real profile's cookies and
   fingerprint are the main lever, and the spike measures each vendor.
-- `playwright_mcp` has not been exercised end to end.
+- The December pilot exercised `playwright_mcp` in disposable launch mode. Extension attachment depends on the operator’s Chrome setup.
+
+## Attended Claude in Chrome audits
+
+Run `search-audit --site shutterfly --browser claude_in_chrome --max-queries 1` from an interactive terminal. Sign in through Claude Code and use `/chrome` to connect its browser extension. Chrome displays the navigation and any site permission requests. [Claude Code with Chrome](https://code.claude.com/docs/en/chrome)
+
+The accelerator asks Claude to use the visible search control in a new audit tab and collect ranked items. A session-scoped hook records browser actions and captures the final page URL and visible text. A screenshot is included when the extension returns image data. The audit report links to the saved evidence. The configured LLM provider evaluates the capture independently.
+
+Use `--resume` with the same site, browser and query set after an interruption. Supply the original `--output` path if the first run used one. The attended checkpoint includes the site and query identities. A denied permission or disconnected extension is recorded as an operational failure.
+
+For the four-domain benchmark, run `uv run python scripts/agentic_pilot.py --browser claude_in_chrome` from the repository root. Repeat with `chrome_devtools_mcp`, `playwright_mcp`, and `control`. Each output directory has its own checkpoint. Use a fresh `--out` for a new measurement. [December pilot results](spike/20261216-agentic/summary.md)

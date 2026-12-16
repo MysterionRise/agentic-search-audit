@@ -1,0 +1,83 @@
+# Corning.com - Materials science / specialty glass B2B catalog + corporate site
+# NOTE: Product results display as group cards with SKU rows (catalog number + name).
+#       PDPs link to ecatalog.corning.com.
+# NOTE: Left sidebar has faceted navigation: Catalog (Life Sciences, Optical Communications).
+
+site:
+  url: "https://www.corning.com/worldwide/en.html"
+  locale: "en-US"
+  search:
+    input_selectors:
+      # Corning header search — confirmed from DOM: #global-search input
+      - '#global-search input[name="search"]'
+      - 'input[name="search"][aria-label="Search"]'
+      - '.header__searchBox input'
+      - 'form.Analytics-SiteSearch input'
+      # Generic fallbacks
+      - 'input[type="search"]'
+      - 'input[aria-label*="Search" i]'
+      - 'input[placeholder*="Search" i]'
+      - 'input[name="q"]'
+      - 'input[name="query"]'
+    submit_strategy: "enter"
+    search_url_template: "https://www.corning.com/worldwide/en/search.html?searchText={query}"
+    use_intelligent_fallback: true
+
+  results:
+    item_selectors:
+      - '.results-container__results section.search-result'
+    title_selectors:
+      - '.search-result__text-wrap h3'
+      - 'h3'
+    url_attr: 'href'
+    snippet_selectors:
+      - '.search-result__description'
+    price_selectors: []
+    image_selectors:
+      - 'img.result-thumbnail'
+      - 'img'
+    # Explicit no-results selector to prevent false positive from JS translation
+    # strings ("noResults: No Results") in the Fusion search config embedded in <script>
+    no_results_selectors:
+      - '.search-results-page .no-results'
+      - '.search-results-page [class*="no-result"]'
+  modals:
+    close_text_matches:
+      - "accept"
+      - "agree"
+      - "continue"
+      - "got it"
+      - "close"
+      - "dismiss"
+      - "ok"
+      - "no thanks"
+      - "maybe later"
+    max_auto_clicks: 3
+    wait_after_close_ms: 500
+
+run:
+  browser_backend: playwright
+  throttle_rps: 0.3
+  network_idle_ms: 5000
+  post_submit_ms: 5000
+  headless: true
+  max_retries: 2
+  retry_backoff_base: 2.0
+  viewport_width: 1366
+  viewport_height: 900
+  max_scroll_attempts: 3
+  scroll_step_px: 800
+  scroll_pause_ms: 1500
+  enable_pdp_analysis: true
+  pdp_top_k: 3
+  pdp_timeout_ms: 15000
+  cookie_clear_interval: 10
+
+llm:
+  provider: "openrouter"
+  model: "openai/gpt-4o"
+  base_url: "https://openrouter.ai/api/v1"
+
+compliance:
+  respect_robots_txt: false
+  user_agent: "AgenticSearchAudit/1.0"
