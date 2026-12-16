@@ -13,8 +13,13 @@ from dotenv import load_dotenv
 
 from ..core.config import load_config
 from ..core.orchestrator import run_audit
-from ..core.types import Query, QueryOrigin
-from ..generators.query_gen import QueryGenerator
+from ..generators.storefront import (
+    BASELINE_SIZE,
+    language,
+    load_queries,
+    matching_pack,
+    storefront_baseline,
+)
 
 # Load environment variables
 load_dotenv()
@@ -121,49 +126,6 @@ def setup_logging(level: str = "INFO") -> None:
     )
 
 
-def load_queries(queries_path: Path) -> list[Query]:
-    """Load queries from JSON file.
-
-    Args:
-        queries_path: Path to queries JSON file
-
-    Returns:
-        List of Query objects
-    """
-    with open(queries_path, encoding="utf-8") as f:
-        data = json.load(f)
-
-    queries = []
-    if isinstance(data, list):
-        # List of query objects or strings
-        for i, item in enumerate(data, 1):
-            if isinstance(item, str):
-                queries.append(
-                    Query(
-                        id=f"q{i:03d}",
-                        text=item,
-                        origin=QueryOrigin.PREDEFINED,
-                    )
-                )
-            elif isinstance(item, dict):
-                queries.append(Query(**item))
-    elif isinstance(data, dict) and "queries" in data:
-        # Object with queries array
-        for i, item in enumerate(data["queries"], 1):
-            if isinstance(item, str):
-                queries.append(
-                    Query(
-                        id=f"q{i:03d}",
-                        text=item,
-                        origin=QueryOrigin.PREDEFINED,
-                    )
-                )
-            elif isinstance(item, dict):
-                queries.append(Query(**item))
-
-    return queries
-
-
 def parse_args() -> argparse.Namespace:
     """Parse command line arguments.
 
@@ -216,6 +178,8 @@ Examples:
         help="Path to queries JSON file (default: data/queries/{site}.json)",
     )
 
+    parser.add_argument("--locale", help="Storefront locale, for example en-US or ja-JP")
+
     parser.add_argument(
         "--output",
         type=Path,
@@ -264,13 +228,13 @@ Examples:
     parser.add_argument(
         "--auto-generate",
         action="store_true",
-        help="Auto-generate queries from homepage using LLM (requires --url)",
+        help="Select a baseline from storefront catalog terms using the configured LLM",
     )
 
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Generate queries but don't run audit (useful with --auto-generate)",
+        help="Preview the selected queries and exit before starting a browser",
     )
 
     parser.add_argument(
@@ -289,11 +253,12 @@ Examples:
             "chrome_devtools_mcp",
             "kimi_webbridge",
             "playwright_mcp",
+            "claude_in_chrome",
         ],
         help=(
             "Browser backend: playwright (default), undetected, cdp (attach over CDP), "
             "chrome_devtools_mcp / kimi_webbridge / playwright_mcp (drive your real Chrome "
-            "through a local bridge)"
+            "through a local bridge), claude_in_chrome (attended Claude Code session)"
         ),
     )
 
@@ -367,6 +332,9 @@ Examples:
         help="Compare two sites' search quality (e.g., --compare mixbook shutterfly)",
     )
 
+    parser.add_argument(
+        "--triage-run", type=Path, help="Build an evidence-linked review queue from a saved run"
+    )
     return parser.parse_args()
 
 
@@ -383,6 +351,13 @@ async def main_async() -> int:
     logger = logging.getLogger(__name__)
 
     try:
+        if args.triage_run:
+            from ..report.triage import replay
+
+            queue = replay(args.triage_run)
+            logger.info("Reviewer queue saved to %s", queue)
+            return 0
+
         # Handle comparison mode
         if args.compare:
             site_a_name, site_b_name = args.compare
@@ -390,37 +365,6 @@ async def main_async() -> int:
 
             from ..core.comparison import build_comparison, find_shared_queries
             from ..report.comparison_report import ComparisonReportGenerator
-
-            # Load queries for both sites
-            comparison_name = f"comparison_{site_a_name}_{site_b_name}.json"
-            queries_a_path = Path("data") / "queries" / comparison_name
-            if not queries_a_path.exists():
-                # Try reverse order
-                reverse_name = f"comparison_{site_b_name}_{site_a_name}.json"
-                queries_a_path = Path("data") / "queries" / reverse_name
-            if not queries_a_path.exists():
-                # Fall back to individual query files
-                queries_a_path = Path("data") / "queries" / f"{site_a_name}.json"
-
-            queries_b_path = Path("data") / "queries" / f"{site_b_name}.json"
-
-            if not queries_a_path.exists():
-                logger.error(f"Queries file not found: {queries_a_path}")
-                return 1
-
-            queries_a = load_queries(queries_a_path)
-            if queries_b_path.exists():
-                queries_b = load_queries(queries_b_path)
-            else:
-                queries_b = queries_a  # Use same queries for both sites
-
-            # Find shared queries
-            shared = find_shared_queries(queries_a, queries_b)
-            if not shared:
-                logger.error("No shared queries found between the two sites")
-                return 1
-
-            logger.info(f"Found {len(shared)} shared queries for comparison")
 
             # Load configs for both sites
             site_a_config_path = Path("configs") / "sites" / f"{site_a_name}.yaml"
@@ -436,11 +380,41 @@ async def main_async() -> int:
             config_a = load_config(site_config_path=site_a_config_path)
             config_b = load_config(site_config_path=site_b_config_path)
 
-            # Run audits for both sites
-            shared_query_objs = [
-                Query(id=f"q{i:03d}", text=q, origin=QueryOrigin.PREDEFINED)
-                for i, q in enumerate(shared, 1)
-            ]
+            packs = Path("data/queries")
+            pair_pack = args.queries or next(
+                (
+                    p
+                    for p in (
+                        packs / f"comparison_{site_a_name}_{site_b_name}.json",
+                        packs / f"comparison_{site_b_name}_{site_a_name}.json",
+                    )
+                    if p.is_file()
+                ),
+                None,
+            )
+            if pair_pack:
+                shared_query_objs = load_queries(pair_pack, language(config_a.site.locale))
+            else:
+                queries_a = await storefront_baseline(
+                    config_a, packs / f"{site_a_name}.json", locale=config_a.site.locale
+                )
+                queries_b = await storefront_baseline(
+                    config_b, packs / f"{site_b_name}.json", locale=config_b.site.locale
+                )
+                common = set(find_shared_queries(queries_a, queries_b))
+                shared_query_objs = [q for q in queries_a if q.text in common]
+            if args.max_queries and args.max_queries > 0:
+                shared_query_objs = shared_query_objs[: args.max_queries]
+            shared = [q.text for q in shared_query_objs]
+            if not shared:
+                logger.error(
+                    "No shared baseline. Supply a --queries file relevant to both storefronts."
+                )
+                return 1
+            if args.dry_run:
+                for q in shared_query_objs:
+                    print(f"  [{q.lang}] {q.text}")
+                return 0
 
             logger.info(f"Running audit for {site_a_name}...")
             records_a = await run_audit(config=config_a, queries=shared_query_objs)
@@ -467,6 +441,9 @@ async def main_async() -> int:
             logger.info("=" * 60)
             logger.info("COMPARISON COMPLETE")
             logger.info("=" * 60)
+            if not result.query_comparisons:
+                logger.warning("No shared query had valid judgments on both sites")
+                return 0
             a_fqi, a_mat = result.site_a_avg_fqi, result.site_a_maturity
             b_fqi, b_mat = result.site_b_avg_fqi, result.site_b_maturity
             logger.info(f"{site_a_name}: FQI {a_fqi:.2f} ({a_mat})")
@@ -509,7 +486,7 @@ async def main_async() -> int:
                 logger.error(str(e))
                 return 1
 
-            overrides["site"] = {"url": args.url}
+            overrides["site"] = {"url": args.url, "search": {"search_url_template": None}}
 
         if args.no_headless:
             overrides["run"] = {"headless": False}
@@ -576,93 +553,61 @@ async def main_async() -> int:
             overrides=overrides,
         )
 
-        # Handle query generation or loading
-        queries: list[Query] = []
-
-        if args.auto_generate:
-            if not args.url:
-                logger.error("--auto-generate requires --url to be specified")
-                return 1
-
-            logger.info("Auto-generating queries from homepage...")
-
-            # Validate URL before fetching (double-check even if already validated above)
-            site_url = str(config.site.url)
-            if not args.allow_internal:
-                try:
-                    validate_url(site_url)
-                except ValueError as e:
-                    logger.error(str(e))
-                    return 1
-
-            # Fetch homepage HTML
-            import aiohttp
-
-            async with aiohttp.ClientSession() as session:
-                async with session.get(site_url) as response:
-                    if response.status != 200:
-                        logger.error(f"Failed to fetch homepage: HTTP {response.status}")
-                        return 1
-                    homepage_html = await response.text()
-
-            # Generate queries
-            generator = QueryGenerator(config.llm)
-            queries = await generator.generate_from_html(homepage_html)
-
-            if not queries:
-                logger.error("Failed to generate queries")
-                return 1
-
-            logger.info(f"Generated {len(queries)} queries")
-
-            # Limit queries if --max-queries is set
-            if args.max_queries is not None and args.max_queries > 0:
-                queries = queries[: args.max_queries]
-                logger.info(f"Limited to {len(queries)} queries (--max-queries {args.max_queries})")
-
-            # Save generated queries
-            output_dir = args.output or Path(config.report.out_dir)
-            output_dir = Path(output_dir)
-            output_dir.mkdir(parents=True, exist_ok=True)
-            queries_output = output_dir / "generated_queries.json"
-            generator.save_queries(queries, str(queries_output))
-            logger.info(f"Saved generated queries to {queries_output}")
-
-            # If dry-run, just print queries and exit
-            if args.dry_run:
-                logger.info("Dry run mode - queries generated but audit not run")
-                print("\nGenerated Queries:")
-                print("-" * 40)
-                for q in queries:
-                    print(f"  [{q.id}] {q.text}")
-                return 0
-
+        configured_locale = config.site.locale
+        if args.locale:
+            config.site.locale = args.locale
+        if args.auto_generate and args.queries:
+            logger.error("Choose either --auto-generate or an explicit --queries file")
+            return 1
+        if args.queries:
+            queries = load_queries(args.queries, language(config.site.locale))
         else:
-            # Determine queries path
-            queries_path = args.queries
-            if not queries_path:
-                if args.site:
-                    queries_path = Path("data") / "queries" / f"{args.site}.json"
-                else:
-                    logger.error("--queries is required when --site is not specified")
-                    return 1
-
-            if not queries_path.exists():
-                logger.error(f"Queries file not found: {queries_path}")
+            if not (args.site or args.url or args.config):
+                logger.error("Specify a storefront with --site, --url or --config")
                 return 1
-
-            # Load queries
-            queries = load_queries(queries_path)
-            if not queries:
-                logger.error("No queries found in file")
-                return 1
-
-            logger.info(f"Loaded {len(queries)} queries")
-
-            # Limit queries if --max-queries is set
-            if args.max_queries is not None and args.max_queries > 0:
-                queries = queries[: args.max_queries]
-                logger.info(f"Limited to {len(queries)} queries (--max-queries {args.max_queries})")
+            if not args.allow_internal:
+                validate_url(str(config.site.url))
+            # An explicit URL can switch market on the same host.
+            use_pack = (
+                args.site and not args.url and (not args.locale or args.locale == configured_locale)
+            )
+            pack = Path("data/queries") / f"{args.site}.json" if use_pack else None
+            locale = args.locale or (configured_locale if args.config or not args.url else None)
+            if not pack:
+                match = matching_pack(str(config.site.url), locale)
+                if match:
+                    pack, config.site.locale = match
+                    locale = config.site.locale
+            queries = await storefront_baseline(
+                config,
+                pack,
+                locale=locale,
+                model_rank=args.auto_generate,
+                limit=BASELINE_SIZE if not args.auto_generate else (args.max_queries or 26),
+            )
+        if not queries:
+            logger.error("No queries found for this audit")
+            return 1
+        if args.max_queries and args.max_queries > 0:
+            queries = queries[: args.max_queries]
+        if args.auto_generate or (args.dry_run and args.output):
+            output = Path(args.output or config.report.out_dir) / "generated_queries.json"
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(
+                json.dumps(
+                    {"queries": [q.model_dump(mode="json") for q in queries]},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            logger.info("Saved reusable queries to %s", output)
+        if args.dry_run:
+            print(f"{config.site.url} ({config.site.locale}) — {len(queries)} queries")
+            for q in queries:
+                print(f"  [{q.lang}] {q.text}")
+            return 0
 
         # Run audit
         records = await run_audit(
@@ -675,12 +620,14 @@ async def main_async() -> int:
 
         # Print summary
         if records:
-            avg_score = sum(r.judge.fqi for r in records) / len(records)
+            scores = [r.judge.fqi for r in records if r.has_quality_score]
             logger.info("=" * 60)
             logger.info("AUDIT COMPLETE")
             logger.info("=" * 60)
             logger.info(f"Processed: {len(records)}/{len(queries)} queries")
-            logger.info(f"Average FQI score: {avg_score:.2f}/5.00")
+            logger.info("Valid quality scores: %s/%s", len(scores), len(records))
+            if scores:
+                logger.info("Average FQI score: %.2f/5.00", sum(scores) / len(scores))
             logger.info(f"Results saved to: {config.report.out_dir}")
             logger.info("=" * 60)
 
@@ -692,6 +639,10 @@ async def main_async() -> int:
     except KeyboardInterrupt:
         logger.info("Audit interrupted by user")
         return 130
+
+    except (ValueError, FileNotFoundError) as exc:
+        logger.error("%s", exc)
+        return 1
 
     except Exception as e:
         logger.error(f"Audit failed: {e}", exc_info=True)

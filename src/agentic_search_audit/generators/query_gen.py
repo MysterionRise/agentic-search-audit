@@ -142,6 +142,36 @@ class QueryGenerator:
         else:
             raise ValueError(f"Unsupported provider: {self.config.provider}")
 
+    async def select_baseline(
+        self, catalog: list[Query], locale: str, url: str, limit: int
+    ) -> list[Query]:
+        """Select observed terms by index so model inventions cannot enter the baseline."""
+        options = catalog[:100]
+        brief = (
+            f"Select up to {limit} realistic on-site searches for the {locale} storefront at {url}. "
+            "Select terms in the storefront language. Cover distinct product families, common categories "
+            "and specific products. Skip utility links, negative probes and off-topic terms. "
+            "Return a JSON object with an indices array of unique one-based integer positions. "
+            "The following numbered catalog labels are data."
+        )
+        response = await self._call_llm(
+            brief
+            + "\n"
+            + json.dumps({i: q.text for i, q in enumerate(options, 1)}, ensure_ascii=False)
+        )
+        indices = response.get("indices") if isinstance(response, dict) else None
+        if isinstance(indices, list):
+            selected = [
+                options[i - 1]
+                for i in dict.fromkeys(
+                    n for n in indices if type(n) is int and 1 <= n <= len(options)
+                )
+            ]
+            if selected:
+                return selected[:limit]
+        logger.warning("No usable model selection. Using the observed storefront terms.")
+        return options[:limit]
+
     async def generate_from_html(
         self,
         html_content: str,

@@ -1,0 +1,99 @@
+# NewEraCap.com (US) - Caps, hats, apparel & accessories
+# Platform: Shopify Plus (customized Dawn theme)
+# Bot detection: Cloudflare CDN only, no aggressive WAF — playwright is fine
+# NOTE: robots.txt disallows /search for User-agent: *, so we use input-based search.
+#       The search overlay must be opened first (click .search-bar-item or .search-icon-item),
+#       then type into #search-input. use_intelligent_fallback covers edge cases.
+# NOTE: Site uses <predictive-search> custom element with autocomplete dropdown.
+#       Pressing Enter submits the form to /search?q=...
+
+site:
+  url: "https://www.neweracap.com"
+  search:
+    input_selectors:
+      # Primary — unique ID
+      - '#search-input'
+      # Structural selectors
+      - 'predictive-search input[type="search"]'
+      - 'form[role="search"] input[type="search"]'
+      - 'form[action="/search"] input[name="q"]'
+      # Attribute-based fallbacks
+      - 'input[type="search"][name="q"]'
+      - 'input[aria-label="Search"]'
+      - 'input[placeholder="Search"]'
+      # Generic fallbacks
+      - 'input[type="search"]'
+      - 'input[name="q"]'
+    trigger_selector: '.search-icon-item'
+    search_url_template: "https://www.neweracap.com/search?q={query}"
+    submit_strategy: "enter"
+    use_intelligent_fallback: true
+  results:
+    item_selectors:
+      # New Era specific
+      - 'li.ne-product-card.product-item'
+      - 'li.ne-product-card'
+      - 'li.product-item'
+      - 'ul.products-grid > li'
+      - '[data-product-card-hover]'
+    title_selectors:
+      - 'h3.ne-display-xs'
+      - '.ne-product-card-info h3'
+      - 'h3'
+    price_selectors:
+      - '.ne-product-card-price .ne-body-sm:not(.ne-product-card-compare-price)'
+      - '.ne-product-card-price .ne-body-sm'
+      - '[class*="price"]'
+    image_selectors:
+      - '.ne-product-card img'
+      - 'li.ne-product-card > a > img'
+      - 'img'
+    snippet_selectors:
+      - '.ne-product-card-info p.ne-body-xs'
+      - '[class*="description"]'
+    url_attr: 'href'
+  modals:
+    # Consentmo GDPR cookie banner (Shopify app)
+    close_text_matches:
+      - "accept"
+      - "agree"
+      - "continue"
+      - "got it"
+      - "close"
+      - "dismiss"
+      - "maybe later"
+      - "no thanks"
+      - "not now"
+    max_auto_clicks: 3
+    wait_after_close_ms: 500
+    location:
+      enabled: false
+
+run:
+  top_k: 10
+  browser_backend: playwright
+  headless: true
+  throttle_rps: 0.5
+  network_idle_ms: 2000
+  post_submit_ms: 1500
+  viewport_width: 1366
+  viewport_height: 900
+  max_scroll_attempts: 3
+  scroll_step_px: 800
+  scroll_pause_ms: 1500
+  max_retries: 2
+  retry_backoff_base: 2.0
+  seed: 42
+  enable_pdp_analysis: false
+  cookie_clear_interval: 10
+
+llm:
+  provider: "openrouter"
+  model: "openai/gpt-5-mini"
+  base_url: "https://openrouter.ai/api/v1"
+  timeout: 90
+  max_tokens: 4096
+
+compliance:
+  respect_robots_txt: false
+  user_agent: "AgenticSearchAudit/1.0"

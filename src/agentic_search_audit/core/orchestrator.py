@@ -29,6 +29,7 @@ from .errors import QuerySubmitError
 from .types import (
     AuditConfig,
     AuditRecord,
+    BrowserBackend,
     BrowserClient,
     ExpertInsight,
     PageArtifacts,
@@ -174,7 +175,7 @@ class SearchAuditOrchestrator:
         self._llm_rate_limiter = LLMRateLimiter(
             max_concurrent=llm.max_concurrent, min_interval_seconds=llm.min_request_interval_s
         )
-        if self.client is None:
+        if self.client is None and run.browser_backend != BrowserBackend.CLAUDE_IN_CHROME:
             factory = self._client_factory or create_browser_client
             self.client = factory(run, self.config.site.locale)
         self.judge = SearchQualityJudge(llm, rate_limiter=self._llm_rate_limiter, seed=run.seed)
@@ -187,7 +188,7 @@ class SearchAuditOrchestrator:
         self.compliance_checker = ComplianceChecker(robots_policy=robots_policy)
 
         # Extractors are created once per run and reused by every query.
-        self._session = BrowserSession(self.client, run)
+        self._session = BrowserSession(self.client, run) if self.client is not None else None
         self._modal_handler = None
         self._search_finder = None
         self._results_extractor = None
@@ -208,12 +209,34 @@ class SearchAuditOrchestrator:
 
         completed_ids = self._load_checkpoint()
         self._init_components()
-        client = self._require_client()
         assert self.reporter is not None
 
         await self._check_compliance()
         self._log_time_budget()
 
+        if self.config.run.browser_backend == BrowserBackend.CLAUDE_IN_CHROME:
+            await self._run_claude_queries(completed_ids)
+        else:
+            await self._run_browser_queries(completed_ids)
+
+        expert_insights = await self._run_expert_panel()
+
+        if self.records or self.failures:
+            self.reporter.generate_reports(
+                self.records,
+                expert_insights=expert_insights,
+                generate_pdf=generate_pdf,
+                failures=self.failures,
+            )
+
+        logger.info(
+            f"Audit complete. Processed {len(self.records)}/{len(self.queries)} queries "
+            f"({len(self.failures)} failed)"
+        )
+        return self.records
+
+    async def _run_browser_queries(self, completed_ids: set[str]) -> None:
+        client = self._require_client()
         async with client:
             for index, query in enumerate(self.queries, 1):
                 if query.id in completed_ids:
@@ -229,21 +252,57 @@ class SearchAuditOrchestrator:
                     self._save_record(record)
                     self._signal_success()
 
-        expert_insights = await self._run_expert_panel()
+    async def _run_claude_queries(self, completed_ids: set[str]) -> None:
+        from ..browser.claude_chrome import CaptureError, capture, preflight
 
-        if self.records:
-            self.reporter.generate_reports(
-                self.records,
-                expert_insights=expert_insights,
-                generate_pdf=generate_pdf,
-                failures=self.failures,
-            )
-
-        logger.info(
-            f"Audit complete. Processed {len(self.records)}/{len(self.queries)} queries "
-            f"({len(self.failures)} failed)"
-        )
-        return self.records
+        pending = [q for q in self.queries if q.id not in completed_ids]
+        if not pending:
+            return
+        try:
+            await preflight()
+        except CaptureError as exc:
+            for query in pending:
+                self._record_failure(
+                    QueryFailure(
+                        site=str(self.config.site.url),
+                        query=query,
+                        error_kind=exc.kind,
+                        message=str(exc),
+                    )
+                )
+            return
+        for query in pending:
+            try:
+                await self._rate_limit()
+                captured = await asyncio.wait_for(
+                    capture(self.config, query, self.run_dir), self._query_timeout_s
+                )
+            except asyncio.CancelledError:
+                self._record_failure(
+                    QueryFailure(
+                        site=str(self.config.site.url),
+                        query=query,
+                        error_kind="interrupted",
+                        message="Operator interrupted capture",
+                    )
+                )
+                raise
+            except (CaptureError, TimeoutError) as exc:
+                kind = exc.kind if isinstance(exc, CaptureError) else FAILURE_QUERY_TIMEOUT
+                self._record_failure(
+                    QueryFailure(
+                        site=str(self.config.site.url),
+                        query=query,
+                        error_kind=kind,
+                        message=str(exc) or "Capture timed out",
+                    )
+                )
+                if kind in {"permission_denied", "disconnected", "interrupted"}:
+                    break
+                continue
+            record = await self._judge_query(captured)
+            self._save_record(record)
+            self.records.append(record)
 
     async def _check_compliance(self) -> None:
         """Abort before touching the site if robots.txt disallows it."""
@@ -272,11 +331,12 @@ class SearchAuditOrchestrator:
 
     async def _run_expert_panel(self) -> list[ExpertInsight]:
         """Site-level expert commentary over the collected records (non-fatal)."""
-        if not self.records:
+        scored = [r for r in self.records if r.has_quality_score]
+        if not scored:
             return []
         try:
             expert_panel = ExpertPanel(self.config.llm, rate_limiter=self._llm_rate_limiter)
-            insights = await expert_panel.evaluate(self.records, str(self.config.site.url))
+            insights = await expert_panel.evaluate(scored, str(self.config.site.url))
             logger.info(f"Expert panel complete: {len(insights)} insights generated")
             return list(insights)
         except Exception as e:
@@ -468,6 +528,11 @@ class SearchAuditOrchestrator:
             items = await self._analyze_pdps(query, items)
 
         page_artifacts = await self._capture_artifacts(query)
+        page_artifacts.result_state = (
+            "no_results"
+            if no_results
+            else "results" if any(i.title or i.url for i in items) else "extraction_failed"
+        )
         html_content = await client.get_html()
         return CapturedQuery(
             query=query,
@@ -576,9 +641,9 @@ class SearchAuditOrchestrator:
                         record_data = json.loads(line)
                         query_id = record_data.get("query", {}).get("id")
                         if query_id:
+                            record = AuditRecord(**record_data)
+                            self.records.append(record)
                             completed_ids.add(query_id)
-                            # Reload the record into self.records
-                            self.records.append(AuditRecord(**record_data))
                     except (json.JSONDecodeError, Exception) as e:
                         logger.warning(f"Skipping malformed checkpoint line: {e}")
                         continue
@@ -838,7 +903,7 @@ class SearchAuditOrchestrator:
             await asyncio.sleep(jittered)
 
 
-def _find_latest_run_dir(base_dir: Path, site_name: str) -> Path | None:
+def _find_latest_run_dir(base_dir: Path, site_name: str, *, attended: bool = False) -> Path | None:
     """Find the most recent run directory for a site.
 
     Args:
@@ -853,7 +918,16 @@ def _find_latest_run_dir(base_dir: Path, site_name: str) -> Path | None:
         return None
     # Run dirs are named as timestamps (YYYYMMDD_HHMMSS), sorted alphabetically = chronologically
     dirs = sorted(
-        [d for d in site_dir.iterdir() if d.is_dir() and (d / "audit.jsonl").exists()],
+        [
+            d
+            for d in site_dir.iterdir()
+            if d.is_dir()
+            and (
+                (d / "claude-run.json").is_file()
+                if attended
+                else ((d / "audit.jsonl").is_file() and not (d / "claude-run.json").exists())
+            )
+        ],
         key=lambda d: d.name,
     )
     return dirs[-1] if dirs else None
@@ -886,7 +960,11 @@ async def run_audit(
     elif resume:
         base_dir = Path(config.report.out_dir)
         site_name = config.site.url.host or "unknown"
-        existing = _find_latest_run_dir(base_dir, site_name)
+        existing = _find_latest_run_dir(
+            base_dir,
+            site_name,
+            attended=config.run.browser_backend == BrowserBackend.CLAUDE_IN_CHROME,
+        )
         if existing:
             run_dir = existing
             logger.info(f"Resuming from existing run directory: {run_dir}")
@@ -897,6 +975,22 @@ async def run_audit(
         base_dir = Path(config.report.out_dir)
         site_name = config.site.url.host or "unknown"
         run_dir = get_run_dir(base_dir, site_name)
+
+    marker = run_dir / "claude-run.json"
+    if config.run.browser_backend == BrowserBackend.CLAUDE_IN_CHROME:
+        query_texts = {q.id: q.text for q in queries}
+        identity = {"site": str(config.site.url), "queries": query_texts}
+        if marker.exists():
+            previous = json.loads(marker.read_text())
+            if previous["site"] != identity["site"] or any(
+                query_texts.get(qid) != text for qid, text in previous["queries"].items()
+            ):
+                raise ValueError("The attended checkpoint has a different site or query set")
+        elif (run_dir / "audit.jsonl").exists():
+            raise ValueError("Use a new output directory for the attended audit")
+        marker.write_text(json.dumps(identity), encoding="utf-8")
+    elif marker.exists():
+        raise ValueError("This output directory belongs to a Claude in Chrome audit")
 
     # Create orchestrator and run
     orchestrator = SearchAuditOrchestrator(config, queries, run_dir)

@@ -80,7 +80,7 @@ def build_bridge_client(config: RunConfig, locale: str = "en-US") -> BridgeBrows
         from .playwright_mcp import PlaywrightMcpTransport
 
         logger.warning(
-            "playwright_mcp bridge is experimental and has not been exercised end to end"
+            "playwright_mcp bridge is experimental; attached Chrome requires the extension"
         )
         transport = PlaywrightMcpTransport(
             mode=bridge.mode,

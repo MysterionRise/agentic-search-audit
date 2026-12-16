@@ -1,0 +1,4 @@
+# US English storefront. Search controls inherit the default browser selectors.
+site:
+  url: "https://www.gucci.com/us/en/"
+  locale: "en-US"
