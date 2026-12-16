@@ -18,6 +18,7 @@ from ..core.types import (
     get_fqi_band,
     get_maturity_label,
 )
+from .triage import evidence_links, write_queue
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,22 @@ class ReportGenerator:
         """
         logger.info(f"Generating reports in {self.run_dir}")
 
+        all_records = records
+        failures = list(failures or [])
+        write_queue(self.run_dir, records, failures)
+        for record in records:
+            if not record.has_quality_score:
+                kind = "judge" if record.judge.status == "failed" else "extraction_failed"
+                failures.append(
+                    QueryFailure(
+                        site=record.site,
+                        query=record.query,
+                        error_kind=kind,
+                        message="Capture available in the reviewer queue",
+                    )
+                )
+        records = [record for record in all_records if record.has_quality_score]
+
         # Generate maturity and findings analysis
         maturity_report = None
         findings_report = None
@@ -131,7 +148,7 @@ class ReportGenerator:
 
         if "json" in self.config.report.formats:
             self._generate_json(
-                records, maturity_report, findings_report, insights, failures=failures
+                all_records, maturity_report, findings_report, insights, failures=failures
             )
 
         # Generate PDF if requested (auto-enable HTML if needed)
@@ -176,7 +193,10 @@ class ReportGenerator:
             f.write("# Search Quality Audit Report\n\n")
             f.write(f"**Site:** {self.config.site.url}\n\n")
             f.write(f"**Date:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
-            f.write(f"**Total Queries:** {len(records)}\n\n")
+            f.write(
+                f"**Scored queries:** {len(records)} of {len(records) + len(failures or [])}\n\n"
+            )
+            f.write("[Reviewer queue](review-queue.html)\n\n")
             if failures:
                 f.write(f"**Failed Queries:** {len(failures)}\n\n")
 
@@ -306,8 +326,8 @@ class ReportGenerator:
                 f.write("\n")
 
                 # Screenshot
-                screenshot_rel = Path(record.page.screenshot_path).relative_to(self.run_dir)
-                f.write(f"**Screenshot:** [{screenshot_rel}]({screenshot_rel})\n\n")
+                for label, link in evidence_links(record, self.run_dir).items():
+                    f.write(f"[{label}]({link})\n\n")
 
                 # PDP Analysis section (if any items have PDP data)
                 pdp_items = [
@@ -1229,7 +1249,8 @@ class ReportGenerator:
         <h1>Search Quality Audit Report</h1>
         <p><strong>Site:</strong> {escape_html(str(self.config.site.url))}</p>
         <p><strong>Date:</strong> {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</p>
-        <p><strong>Total Queries:</strong> {len(records)}</p>
+        <p><strong>Scored queries:</strong> {len(records)} of {len(records) + len(failures or [])}</p>
+        <a href="review-queue.html">Reviewer queue</a>
         {failed_line}
     </div>
 """)
@@ -1312,7 +1333,8 @@ class ReportGenerator:
                 score_class = self._get_score_class(fqi_score)
                 fqi_band = get_maturity_label(fqi_score)
                 fqi_band_class = self._get_maturity_badge_class(fqi_band)
-                screenshot_rel = Path(record.page.screenshot_path).relative_to(self.run_dir)
+                links = evidence_links(record, self.run_dir)
+                screenshot_rel = links.get("Screenshot")
                 query_escaped = escape_html(record.query.text.lower())
 
                 # Count weak dimensions for summary warning
@@ -1467,8 +1489,10 @@ class ReportGenerator:
 
                 f.write("        </div>\n")
 
-                # --- Screenshot in collapsible ---
-                f.write(f"""
+                for label, link in links.items():
+                    f.write(f'<a href="{link}">{label}</a> \n')
+                if screenshot_rel:
+                    f.write(f"""
         <details class="screenshot-toggle">
             <summary>Screenshot</summary>
             <img src="{screenshot_rel}" alt="Screenshot" class="screenshot" loading="lazy">
@@ -2003,6 +2027,7 @@ class ReportGenerator:
             "site": str(self.config.site.url),
             "timestamp": datetime.now().isoformat(),
             "total_queries": len(records),
+            "scored_queries": sum(r.has_quality_score for r in records),
             "records": [r.model_dump(mode="json") for r in records],
         }
 

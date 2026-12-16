@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import ValidationError
 
 from .types import AuditConfig
 
@@ -88,10 +87,7 @@ def load_config(
         config_dict = merge_configs(config_dict, overrides)
 
     # Validate and return
-    try:
-        return AuditConfig(**config_dict)
-    except ValidationError as e:
-        raise ValidationError(f"Invalid configuration: {e}") from e
+    return AuditConfig(**config_dict)
 
 
 def get_run_dir(base_dir: Path, site_name: str) -> Path:

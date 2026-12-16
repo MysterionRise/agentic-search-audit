@@ -25,8 +25,7 @@ screenshots and HTML that back them.
 - Records queries that produced no result (bot challenge, timeout, submit failure) in
   `failures.jsonl` and in the report instead of dropping them silently.
 
-43 site configs ship under `configs/sites/`, 29 of them with a query set under
-`data/queries/`.
+Site configs live in `configs/sites/` and curated query packs in `data/queries/`.
 
 ## Quick start
 
@@ -46,9 +45,14 @@ uv run search-audit --url https://www.example.com --queries examples/custom_quer
 uv run search-audit --site nike --browser chrome_devtools_mcp   # in your own Chrome
 ```
 
-Run from the repository root: `--site nike` resolves `configs/sites/nike.yaml` and
-`data/queries/nike.json` relative to the current directory. Sites without a query file need
-`--queries`. The site configs use OpenRouter by default; `configs/default.yaml` uses a local
+Run from the repository root. A normal start selects up to ten queries from the matching storefront pack in its configured language. New storefronts draw terms from their own product data and catalog links. Preview the baseline with `--dry-run`. Add `--output DIR` to save a reusable `generated_queries.json`.
+
+```bash
+uv run search-audit --url https://www.gucci.com/us/en/ --dry-run
+uv run search-audit --site corning --dry-run
+```
+
+Use `--auto-generate` to have the LLM select among the grounded terms. Pass `--queries FILE` for an explicit suite, including multilingual, typo and off-topic probes. Catalog discovery that encounters an access block or insufficient evidence asks for a site-specific pack. Most site configs use OpenRouter by default. `configs/default.yaml` uses a local
 vLLM server. See [QUICKSTART.md](QUICKSTART.md) for the walkthrough and
 [VLLM_SETUP.md](VLLM_SETUP.md) for every provider.
 
@@ -107,6 +111,19 @@ Each run writes `runs/<host>/<timestamp>/`:
 - `report.pdf` with `--pdf` (needs the `pdf` extra)
 
 `--resume` continues the latest run for the site; failed queries are retried.
+
+## Claude in Chrome and reviewer triage
+
+Launch a visible, attended search from the usual CLI and inspect its evidence in the report.
+
+```bash
+uv run search-audit --site shutterfly --browser claude_in_chrome --max-queries 1
+uv run search-audit --triage-run runs/<host>/<timestamp>
+```
+
+Every new report links to a reviewer queue. Replay uses the LLM judgments and artifacts already in the run directory and works offline. It ranks evidence-backed issues, identifies uncertain captures, and lists operational failures. Quality aggregates exclude judge failures and confirmed extraction failures. The queue reports the scored and attempted counts.
+
+The four-domain pilot includes a blinded review sheet. Run `uv run python scripts/review_pilot.py runs/evaluation-pilot` to generate it from the retained sample. After the reviewer downloads the verdicts, add `--labels PATH/holdout-labels.json` to compare the two top-ten rankings. [Browser setup](docs/BROWSER_BACKENDS.md#attended-claude-in-chrome-audits) · [Pilot results](docs/spike/20261216-agentic/summary.md)
 
 ## Running it responsibly
 

@@ -43,6 +43,7 @@ class ComparisonResult:
         query_comparisons: list[QueryComparison],
         dimension_comparison: dict[str, tuple[float, float]],
         overall_winner: str,
+        requested_queries: int | None = None,
     ) -> None:
         self.site_a_name = site_a_name
         self.site_b_name = site_b_name
@@ -53,6 +54,7 @@ class ComparisonResult:
         self.query_comparisons = query_comparisons
         self.dimension_comparison = dimension_comparison
         self.overall_winner = overall_winner
+        self.requested_queries = requested_queries
 
 
 def build_comparison(
@@ -96,7 +98,7 @@ def build_comparison(
         key = query_text.strip().lower()
         a_rec = a_by_query.get(key)
         b_rec = b_by_query.get(key)
-        if not a_rec or not b_rec:
+        if not a_rec or not b_rec or not a_rec.has_quality_score or not b_rec.has_quality_score:
             continue
 
         a_fqi = a_rec.judge.fqi
@@ -147,6 +149,7 @@ def build_comparison(
         query_comparisons=query_comparisons,
         dimension_comparison=dimension_comparison,
         overall_winner=overall_winner,
+        requested_queries=len(shared_queries),
     )
 
 
