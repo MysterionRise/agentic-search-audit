@@ -36,13 +36,11 @@ sys.path.insert(0, str(REPO / "src"))
 
 from agentic_search_audit.browser.challenge_detector import detect_challenge  # noqa: E402
 from agentic_search_audit.browser.factory import create_browser_client  # noqa: E402
-from agentic_search_audit.cli.main import load_queries  # noqa: E402
 from agentic_search_audit.core.config import load_config  # noqa: E402
 from agentic_search_audit.core.types import (  # noqa: E402
     AuditConfig,
     BrowserClient,
     Query,
-    QueryOrigin,
     get_capabilities,
 )
 from agentic_search_audit.extractors import (  # noqa: E402
@@ -50,10 +48,10 @@ from agentic_search_audit.extractors import (  # noqa: E402
     ResultsExtractor,
     SearchBoxFinder,
 )
+from agentic_search_audit.generators.storefront import storefront_baseline  # noqa: E402
 
 logger = logging.getLogger("backend_spike")
 
-FALLBACK_QUERIES = ["running shoes", "laptop", "jeans"]
 STEPS = [
     "navigate",
     "consent",
@@ -272,17 +270,6 @@ class Ladder:
         return run
 
 
-def site_queries(site: str, count: int) -> list[Query]:
-    path = REPO / "data" / "queries" / f"{site}.json"
-    queries = load_queries(path) if path.exists() else []
-    if not queries:
-        queries = [
-            Query(id=f"q{i:03d}", text=text, origin=QueryOrigin.PREDEFINED)
-            for i, text in enumerate(FALLBACK_QUERIES, 1)
-        ]
-    return queries[:count]
-
-
 def site_config(site: str, backend: str, args: argparse.Namespace) -> AuditConfig:
     overrides: dict[str, Any] = {
         "run": {
@@ -298,10 +285,9 @@ def site_config(site: str, backend: str, args: argparse.Namespace) -> AuditConfi
 
 
 async def run_backend(
-    site: str, backend: str, args: argparse.Namespace, out_dir: Path
+    site: str, backend: str, args: argparse.Namespace, out_dir: Path, queries: list[Query]
 ) -> list[QueryRun]:
     config = site_config(site, backend, args)
-    queries = site_queries(site, args.queries)
     logger.info(f"== {site} x {backend}: {len(queries)} queries")
     runs: list[QueryRun] = []
     client = create_browser_client(config.run, locale=config.site.locale)
@@ -460,9 +446,28 @@ def main() -> int:
     env = environment()
     (out_dir / "environment.json").write_text(json.dumps(env, indent=2) + "\n")
     runs: list[QueryRun] = []
-    for site in args.sites.split(","):
-        for backend in args.backends.split(","):
-            runs += asyncio.run(run_backend(site.strip(), backend.strip(), args, out_dir))
+    backends = [backend.strip() for backend in args.backends.split(",")]
+    for site in (name.strip() for name in args.sites.split(",")):
+        config = site_config(site, backends[0], args)
+        try:
+            queries = asyncio.run(
+                storefront_baseline(
+                    config,
+                    REPO / "data/queries" / f"{site}.json",
+                    locale=config.site.locale,
+                    limit=args.queries,
+                )
+            )
+        except Exception as exc:
+            logger.error("%s baseline unavailable: %s", site, exc)
+            for backend in backends:
+                failed = QueryRun(site=site, backend=backend, query="(baseline)")
+                failed.steps.append(StepResult("baseline", "fails", 0, str(exc)))
+                runs.append(failed)
+                _append(out_dir / "results.jsonl", failed)
+            continue
+        for backend in backends:
+            runs += asyncio.run(run_backend(site, backend, args, out_dir, queries))
     summary = summarize(runs, env)
     (out_dir / "summary.md").write_text(summary)
     print("\n" + summary)
