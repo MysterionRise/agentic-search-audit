@@ -174,6 +174,7 @@ class BrowserBackend(str, Enum):
     CHROME_DEVTOOLS_MCP = "chrome_devtools_mcp"
     KIMI_WEBBRIDGE = "kimi_webbridge"
     PLAYWRIGHT_MCP = "playwright_mcp"
+    CLAUDE_IN_CHROME = "claude_in_chrome"
 
 
 BRIDGE_BACKENDS: frozenset[BrowserBackend] = frozenset(
@@ -292,6 +293,8 @@ class PageArtifacts(BaseModel):
     final_url: str = Field(description="Final URL after redirects")
     html_path: str = Field(description="Path to saved HTML snapshot")
     screenshot_path: str = Field(description="Path to screenshot")
+    result_state: Literal["unknown", "results", "no_results", "extraction_failed"] = "unknown"
+    trace_path: str | None = None
     ts: datetime = Field(default_factory=datetime.now, description="Timestamp of capture")
 
 
@@ -367,6 +370,7 @@ class DimensionDiagnosis(BaseModel):
 class JudgeScore(BaseModel):
     """LLM judge scoring for a search query using the FQI model."""
 
+    status: Literal["ok", "failed"] = "ok"
     query_understanding: DimensionDiagnosis = Field(
         description="Query understanding score and diagnosis"
     )
@@ -393,6 +397,10 @@ class JudgeScore(BaseModel):
     @model_validator(mode="after")
     def _compute_fqi(self) -> "JudgeScore":
         """Auto-compute FQI from dimension scores."""
+        if self.rationale.startswith("LLM evaluation failed:") or any(
+            issue.startswith("LLM evaluation failed --") for issue in self.issues
+        ):
+            self.status = "failed"
         dims = {
             "query_understanding": self.query_understanding.score,
             "results_relevance": self.results_relevance.score,
@@ -438,6 +446,10 @@ class AuditRecord(BaseModel):
     items: list[ResultItem] = Field(description="Extracted search results")
     page: PageArtifacts = Field(description="Page artifacts")
     judge: JudgeScore = Field(description="LLM judge evaluation")
+
+    @property
+    def has_quality_score(self) -> bool:
+        return self.judge.status == "ok" and self.page.result_state != "extraction_failed"
 
 
 # Configuration models

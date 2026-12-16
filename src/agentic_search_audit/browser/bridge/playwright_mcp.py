@@ -1,14 +1,15 @@
-"""Playwright MCP transport (experimental outline).
+"""Playwright MCP transport.
 
 ``@playwright/mcp --extension`` attaches to the user's tabs through the official
 "Playwright MCP Chrome Extension"; ``--cdp-endpoint`` attaches over CDP; otherwise the
-server launches its own browser. Tool names and the evaluate response format are
-mapped here but have not been exercised end to end yet (see docs/BROWSER_BACKENDS.md).
+server launches its own browser. The server returns evaluated values in the Result section of its tool response.
 """
 
+import json
 import logging
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from ...core.types import BridgeMode, BrowserCapabilities
@@ -61,6 +62,10 @@ class PlaywrightMcpTransport(McpStdioTransportBase):
         self.extra_server_args = list(extra_server_args or [])
         self.allow_profile_mutations = allow_profile_mutations
         self._page_open = False
+        self._output_dir: TemporaryDirectory[str] | None = None
+        self._use_temp_output = server_args is None and not any(
+            arg.split("=")[0] == "--output-dir" for arg in self.extra_server_args
+        )
         super().__init__(
             server_command=server_command,
             server_args=list(server_args) if server_args is not None else [],
@@ -89,18 +94,26 @@ class PlaywrightMcpTransport(McpStdioTransportBase):
         return real_profile_capabilities(allow_profile_mutations=self.allow_profile_mutations)
 
     async def open(self) -> None:
-        await self._start()
+        if self._use_temp_output:
+            self._output_dir = TemporaryDirectory(prefix="search-audit-playwright-mcp-")
+            self.server_args = self.build_server_args() + ["--output-dir", self._output_dir.name]
         try:
-            await self._call(TOOL_MAP["navigate"], {"url": "about:blank"}, self.connect_timeout_s)
+            await self._start()
+            await self._call(TOOL_MAP["tabs"], {"action": "new"}, self.connect_timeout_s)
         except BaseException:
-            await self._stop()
+            await self.close()
             raise
         self._page_open = True
         self._page_gone = False
 
     async def close(self) -> None:
         self._page_open = False
-        await self._stop()
+        try:
+            await self._stop()
+        finally:
+            if self._output_dir is not None:
+                self._output_dir.cleanup()
+                self._output_dir = None
 
     def page_alive(self) -> bool:
         return self._page_open and not self._page_gone
@@ -111,7 +124,14 @@ class PlaywrightMcpTransport(McpStdioTransportBase):
 
     async def evaluate(self, function_source: str, timeout_s: float) -> Any:
         text = await self._call(TOOL_MAP["evaluate"], {"function": function_source}, timeout_s)
-        # TODO(spike): confirm the response shape; it is expected to carry a ```json block.
+        if text.startswith("### Result\n"):
+            body = text.removeprefix("### Result\n").split("\n### ", 1)[0].strip()
+            if body == "undefined":
+                return None
+            try:
+                return json.loads(body)
+            except ValueError as exc:
+                raise BridgeToolError(TOOL_MAP["evaluate"], "Invalid JSON result") from exc
         return parse_json_block(text, tool=TOOL_MAP["evaluate"])
 
     async def press_key(self, key: str) -> None:
@@ -127,11 +147,9 @@ class PlaywrightMcpTransport(McpStdioTransportBase):
     async def screenshot(self, output_path: Path, full_page: bool) -> Path:
         result = await self._call_raw(
             TOOL_MAP["screenshot"],
-            {"fullPage": full_page, "type": "png", "filename": str(output_path)},
+            {"fullPage": full_page, "type": "png"},
             self.tool_timeout_s * 2,
         )
-        if output_path.exists():
-            return output_path
         for item in getattr(result, "content", None) or []:
             if getattr(item, "type", None) == "image" and getattr(item, "data", None):
                 import base64

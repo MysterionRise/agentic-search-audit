@@ -108,6 +108,19 @@ Each run writes `runs/<host>/<timestamp>/`:
 
 `--resume` continues the latest run for the site; failed queries are retried.
 
+## Claude in Chrome and reviewer triage
+
+Launch a visible, attended search from the usual CLI and inspect its evidence in the report.
+
+```bash
+uv run search-audit --site shutterfly --browser claude_in_chrome --max-queries 1
+uv run search-audit --triage-run runs/<host>/<timestamp>
+```
+
+Every new report links to a reviewer queue. Replay uses the LLM judgments and artifacts already in the run directory and works offline. It ranks evidence-backed issues, identifies uncertain captures, and lists operational failures. Quality aggregates exclude judge failures and confirmed extraction failures. The queue reports the scored and attempted counts.
+
+The four-domain pilot includes a blinded review sheet. Run `uv run python scripts/review_pilot.py runs/evaluation-pilot` to generate it from the retained sample. After the reviewer downloads the verdicts, add `--labels PATH/holdout-labels.json` to compare the two top-ten rankings. [Browser setup](docs/BROWSER_BACKENDS.md#attended-claude-in-chrome-audits) · [Pilot results](docs/spike/20261216-agentic/summary.md)
+
 ## Running it responsibly
 
 - Requests are rate-limited (`run.throttle_rps`) and robots.txt is respected unless you

@@ -85,6 +85,8 @@ class QueryRun:
     steps: list[StepResult] = field(default_factory=list)
     challenge_before: str | None = None
     challenge_after: str | None = None
+    result_titles: list[str] = field(default_factory=list)
+    explicit_no_results: bool = False
     results: int = 0
     html_chars: int | None = None
     screenshot_bytes: int | None = None
@@ -204,7 +206,12 @@ class Ladder:
                     break
                 await asyncio.sleep(1)
             if count == 0:
-                return "fails", "no result items became visible within 15s"
+                run.explicit_no_results = await self.results.check_for_no_results()
+                return "fails", (
+                    "site reported no results"
+                    if run.explicit_no_results
+                    else "no result items became visible within 15s"
+                )
             if count < config.run.top_k:
                 return "partial", f"{count} items visible"
             return "works", f"{count} items visible"
@@ -231,6 +238,7 @@ class Ladder:
         async def extract() -> tuple[str, str]:
             items = await self.results.extract_results(top_k=config.run.top_k)
             run.results = len(items)
+            run.result_titles = [item.title for item in items if item.title]
             with_content = sum(1 for item in items if item.title or item.price)
             if not items:
                 return "fails", "0 items"

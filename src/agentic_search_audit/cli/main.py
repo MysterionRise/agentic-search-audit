@@ -289,11 +289,12 @@ Examples:
             "chrome_devtools_mcp",
             "kimi_webbridge",
             "playwright_mcp",
+            "claude_in_chrome",
         ],
         help=(
             "Browser backend: playwright (default), undetected, cdp (attach over CDP), "
             "chrome_devtools_mcp / kimi_webbridge / playwright_mcp (drive your real Chrome "
-            "through a local bridge)"
+            "through a local bridge), claude_in_chrome (attended Claude Code session)"
         ),
     )
 
@@ -367,6 +368,9 @@ Examples:
         help="Compare two sites' search quality (e.g., --compare mixbook shutterfly)",
     )
 
+    parser.add_argument(
+        "--triage-run", type=Path, help="Build an evidence-linked review queue from a saved run"
+    )
     return parser.parse_args()
 
 
@@ -383,6 +387,13 @@ async def main_async() -> int:
     logger = logging.getLogger(__name__)
 
     try:
+        if args.triage_run:
+            from ..report.triage import replay
+
+            queue = replay(args.triage_run)
+            logger.info("Reviewer queue saved to %s", queue)
+            return 0
+
         # Handle comparison mode
         if args.compare:
             site_a_name, site_b_name = args.compare
@@ -467,6 +478,9 @@ async def main_async() -> int:
             logger.info("=" * 60)
             logger.info("COMPARISON COMPLETE")
             logger.info("=" * 60)
+            if not result.query_comparisons:
+                logger.warning("No shared query had valid judgments on both sites")
+                return 0
             a_fqi, a_mat = result.site_a_avg_fqi, result.site_a_maturity
             b_fqi, b_mat = result.site_b_avg_fqi, result.site_b_maturity
             logger.info(f"{site_a_name}: FQI {a_fqi:.2f} ({a_mat})")
@@ -675,12 +689,14 @@ async def main_async() -> int:
 
         # Print summary
         if records:
-            avg_score = sum(r.judge.fqi for r in records) / len(records)
+            scores = [r.judge.fqi for r in records if r.has_quality_score]
             logger.info("=" * 60)
             logger.info("AUDIT COMPLETE")
             logger.info("=" * 60)
             logger.info(f"Processed: {len(records)}/{len(queries)} queries")
-            logger.info(f"Average FQI score: {avg_score:.2f}/5.00")
+            logger.info("Valid quality scores: %s/%s", len(scores), len(records))
+            if scores:
+                logger.info("Average FQI score: %.2f/5.00", sum(scores) / len(scores))
             logger.info(f"Results saved to: {config.report.out_dir}")
             logger.info("=" * 60)
 
