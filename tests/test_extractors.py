@@ -139,6 +139,41 @@ async def test_click_trigger_rejects_dangerous_selector():
     client.click.assert_not_called()
 
 
+def _submission_probe(*, drawer=False):
+    selectors = iter(
+        [None, ".open-search", 'input[type="search"]'] if drawer else ['input[type="search"]']
+    )
+    states = iter([{"url": "/"}, {"url": "/search"}])
+
+    def probe(script):
+        if "selectors, input" in script:
+            return next(selectors)
+        if "url:location.href" in script:
+            return next(states)
+        return "input.value ===" in script
+
+    return probe
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("field", ["results", "empty", "url"])
+async def test_submit_requires_changed_evidence(field, monkeypatch):
+    finder, client = _make_finder()
+    monkeypatch.setattr("agentic_search_audit.extractors.search_box.asyncio.sleep", AsyncMock())
+    before = {"url": "/", "results": ["old"], "empty": None}
+    client.evaluate.return_value = before
+    assert not await finder._changed(before)
+    client.evaluate.return_value = {**before, field: "new"}
+    assert await finder._changed(before)
+
+
+@pytest.mark.unit
+async def test_positive_multiple_of_ten_is_not_empty():
+    ext, client = _make_results_extractor()
+    client.evaluate.return_value = "Showing 40 results"
+    assert not await ext.check_for_no_results()
+
+
 @pytest.mark.unit
 async def test_submit_search_calls_trigger_before_find():
     """submit_search invokes _click_trigger before looking for the search box."""
@@ -148,16 +183,14 @@ async def test_submit_search_calls_trigger_before_find():
     # query_selector returns a match for the first default selector
     client.query_selector = AsyncMock(return_value=None)
     # evaluate / type_text / press_key succeed
-    # the one-call selector probe finds the first default input selector
-    client.evaluate = AsyncMock(
-        side_effect=lambda script: 'input[type="search"]' if "requireVisible" in script else None
-    )
+    client.evaluate = AsyncMock(side_effect=_submission_probe(drawer=True))
     client.type_text = AsyncMock()
     client.press_key = AsyncMock()
 
     result = await finder.submit_search("shoes")
 
     assert result is True
+    assert "Escape" not in [c.args[0] for c in client.press_key.call_args_list]
     # Trigger was clicked first
     client.click.assert_any_call(".open-search")
 
@@ -258,10 +291,7 @@ async def test_submit_search_presses_escape_before_enter():
     """submit_search presses Escape to dismiss autocomplete before pressing Enter."""
     finder, client = _make_finder()
     client.query_selector = AsyncMock(return_value=None)
-    # the one-call selector probe finds the first default input selector
-    client.evaluate = AsyncMock(
-        side_effect=lambda script: 'input[type="search"]' if "requireVisible" in script else None
-    )
+    client.evaluate = AsyncMock(side_effect=_submission_probe())
     client.type_text = AsyncMock()
     client.press_key = AsyncMock()
 

@@ -98,3 +98,11 @@ async def test_a_visible_captcha_widget_is_a_challenge(browser: Any) -> None:
     widget = '<iframe src="https://example.com/captcha/widget" width="300" height="80"></iframe>'
     detection = await _detect_html(browser, f"<html><body>{STORE}{widget}</body></html>")
     assert detection.challenge_type == "captcha_iframe"
+
+
+async def test_storefront_access_denied_with_normal_page_title(browser: Any) -> None:
+    detection = await _detect_html(
+        browser,
+        '<title>Stationery Shop</title><div id="blockify-block-content"><div>Access Denied</div><div>The site owner may have set restrictions that prevent you from accessing the site.</div></div>',
+    )
+    assert detection.detected

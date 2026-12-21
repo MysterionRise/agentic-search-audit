@@ -5,8 +5,8 @@ import json
 import logging
 import re
 
-from ..browser._js import coerce_int, first_match_js
-from ..core.types import BrowserClient, LLMConfig, SearchConfig
+from ..browser._js import coerce_int
+from ..core.types import BrowserClient, LLMConfig, ResultsConfig, SearchConfig
 from .intelligent_finder import IntelligentSearchBoxFinder
 
 logger = logging.getLogger(__name__)
@@ -73,6 +73,69 @@ def sanitize_css_selector(selector: str) -> str:
     return selector
 
 
+_TRIGGERS = [
+    'button[aria-label="Search" i]',
+    'button[aria-label*="open search" i]',
+    'button[aria-label*="recherch" i]',
+    'summary[aria-label*="search" i]',
+    'summary[class*="search" i]',
+    "a.search-drawer-button",
+    ".search-icon-item",
+    'button[aria-controls*="search" i]',
+    '[role="button"][aria-label="search" i]',
+    '[role="button"][aria-label^="open" i][aria-label*="search" i]',
+]
+
+# Return a selector for the actual visible node. A selector shared by desktop and
+# mobile controls would otherwise focus the first (often hidden) duplicate.
+_ACTIONABLE = r"""((selectors, input) => {
+  for (const sel of selectors) {
+    let nodes;
+    try { nodes = document.querySelectorAll(sel); } catch { continue; }
+    for (const el of nodes) {
+      if (input && (!el.matches('input,textarea') || el.readOnly)) continue;
+      if (el.matches(':disabled') || el.closest('[inert],[aria-disabled=true]')) continue;
+      const rect = el.getBoundingClientRect();
+      if (!rect.width || !rect.height || rect.right <= 0 || rect.left >= innerWidth ||
+          rect.bottom <= 0 || getComputedStyle(el).pointerEvents === 'none') continue;
+      if (el.checkVisibility ? !el.checkVisibility({opacityProperty:true,visibilityProperty:true})
+                             : getComputedStyle(el).visibility !== 'visible') continue;
+      // Some sticky headers leave aria-hidden on a menu that is actually clickable.
+      if (el.closest('[aria-hidden=true]') &&
+          !el.contains(document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2))) continue;
+      if (nodes.length === 1) return sel;
+      const path = [];
+      for (let n = el; n && n.parentElement; n = n.parentElement) {
+        path.unshift(n.localName + ':nth-child(' + (1 + Array.prototype.indexOf.call(n.parentElement.children, n)) + ')');
+      }
+      return 'html > ' + path.join(' > ');
+    }
+  }
+  return null;
+})(__SELECTORS__, __INPUT__)"""
+
+# Only a navigation, changed result content, or a new visible empty state counts.
+# Ignore autocomplete listboxes, marketing banners and pre-existing homepage grids.
+_SEARCH_STATE = r"""((selectors) => {
+  const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === 'visible'
+    && !e.closest('[hidden],[aria-hidden=true],[role=listbox],predictive-search');
+  const text = e => (e.innerText || '').trim().slice(0,200);
+  const rows = [];
+  for (const sel of selectors) {
+    try {
+      for (const e of document.querySelectorAll(sel)) {
+        if (visible(e) && text(e)) rows.push(text(e));
+        if (rows.length >= 5) break;
+      }
+    } catch { continue; }
+    if (rows.length >= 5) break;
+  }
+  const empty = (document.querySelector('main, [role=main]') || document.body).innerText
+    .match(/\b(?:no results|no items found|0 results|0 products found|nothing found|aucun résultat)\b/i);
+  return {url:location.href, results:rows, empty:empty && empty[0]};
+})(__SELECTORS__)"""
+
+
 class SearchBoxFinder:
     """Finds and interacts with search input boxes."""
 
@@ -82,6 +145,7 @@ class SearchBoxFinder:
         config: SearchConfig,
         llm_config: LLMConfig,
         use_intelligent_fallback: bool = True,
+        results_config: ResultsConfig | None = None,
     ):
         """Initialize search box finder.
 
@@ -100,35 +164,65 @@ class SearchBoxFinder:
         self.use_intelligent_fallback = use_intelligent_fallback
         self._intelligent_finder: IntelligentSearchBoxFinder | None = None
 
-    async def find_search_box(self) -> str | None:
-        """Find the search input box using configured selectors.
+        results = results_config or ResultsConfig()
+        selectors = [
+            *results.item_selectors,
+            *results.no_results_selectors,
+            '[role="dialog"] [class*="product-grid"]',
+            ".search-results",
+            "#search-results",
+        ]
+        self._state_js = _SEARCH_STATE.replace("__SELECTORS__", json.dumps(selectors))
+        self._opened = False
+        self.failure_reason = ""
 
-        First tries traditional CSS selectors, then falls back to LLM-based
-        intelligent detection if enabled.
-
-        Returns:
-            CSS selector of found search box, or None if not found
-        """
-        logger.info("Searching for search input box...")
-
-        # Traditional CSS selectors first: one in-page probe for the whole list
+    async def _probe(self, selectors: list[str], *, inputs: bool = True) -> str | None:
+        script = _ACTIONABLE.replace("__INPUT__", json.dumps(inputs)).replace(
+            "__SELECTORS__", json.dumps(selectors)
+        )
         try:
-            selector = await self.client.evaluate(first_match_js(self.config.input_selectors))
-        except Exception as e:
-            logger.debug(f"Search box selector probe failed: {e}")
-            selector = None
-        if isinstance(selector, str) and selector in self.config.input_selectors:
-            logger.info(f"Found search box with selector: {selector}")
-            return selector
-
-        logger.warning("No search box found with configured selectors")
-
-        # Fall back to intelligent detection
-        if self.use_intelligent_fallback:
-            logger.info("Falling back to intelligent LLM-based detection...")
-            return await self._intelligent_find()
-
+            value = await self.client.evaluate(script)
+            if isinstance(value, str) and (value in selectors or value.startswith("html > ")):
+                return sanitize_css_selector(value)
+        except Exception as exc:
+            logger.debug("Search control probe failed: %s", exc)
         return None
+
+    async def find_search_box(self) -> str | None:
+        """Prefer an open input, then a configured or accessible search trigger."""
+        self._opened = False
+        selector = await self._probe(self.config.input_selectors)
+        if selector:
+            return selector
+        triggers = (
+            [self.config.trigger_selector] if self.config.trigger_selector else []
+        ) + _TRIGGERS
+        trigger = await self._probe(triggers, inputs=False)
+        if trigger and await self._click_trigger(trigger):
+            self._opened = True
+            for _ in range(8):
+                selector = await self._probe(self.config.input_selectors)
+                if selector:
+                    return selector
+                await asyncio.sleep(0.2)
+        if self.use_intelligent_fallback:
+            return await self._intelligent_find()
+        return None
+
+    async def _changed(self, before: object) -> bool:
+        if not isinstance(before, dict):
+            return False
+        for _ in range(12):
+            await asyncio.sleep(0.35)
+            try:
+                state = await self.client.evaluate(self._state_js)
+            except Exception:
+                continue  # The execution context may disappear during navigation.
+            if isinstance(state, dict) and any(
+                state.get(k) and state[k] != before.get(k) for k in ("url", "results", "empty")
+            ):
+                return True
+        return False
 
     async def _intelligent_find(self) -> str | None:
         """Use LLM to intelligently find the search box.
@@ -151,7 +245,7 @@ class SearchBoxFinder:
 
             # Validate and use the suggested selectors
             for selector in result["selectors"]:
-                if await self._intelligent_finder.validate_selector(selector):
+                if isinstance(selector, str) and (resolved := await self._probe([selector])):
                     logger.info(f"LLM found valid search box: {selector}")
 
                     # Update config with discovered strategy
@@ -160,7 +254,7 @@ class SearchBoxFinder:
                     if result.get("submit_selector"):
                         self.config.submit_selector = result["submit_selector"]
 
-                    return str(selector)
+                    return resolved
 
             logger.warning("LLM suggested selectors but none were valid")
             return None
@@ -169,13 +263,13 @@ class SearchBoxFinder:
             logger.error(f"Intelligent search box detection failed: {e}")
             return None
 
-    async def _click_trigger(self) -> bool:
+    async def _click_trigger(self, trigger: str | None = None) -> bool:
         """Click the trigger selector to reveal the search input (for overlay-style search).
 
         Returns:
             True if trigger was clicked and an input appeared, False on failure.
         """
-        trigger = self.config.trigger_selector
+        trigger = trigger or self.config.trigger_selector
         if not trigger:
             return True  # nothing to do
 
@@ -192,50 +286,21 @@ class SearchBoxFinder:
             logger.error(f"Failed to click trigger_selector '{safe_trigger}': {e}")
             return False
 
-        # Wait for at least one input selector to become visible
-        for selector in self.config.input_selectors:
-            try:
-                appeared = await self.client.wait_for_selector(selector, timeout=5000, visible=True)
-                if appeared:
-                    logger.info(f"Search input appeared after trigger click: {selector}")
-                    return True
-            except Exception:
-                continue
+        try:
+            await self.client.wait_for_selector(
+                ", ".join(self.config.input_selectors), timeout=2500, visible=True
+            )
+        except Exception:
+            pass  # The probe resolves duplicate inputs even when the first is hidden.
+        return True
 
-        logger.warning("No search input appeared after clicking trigger_selector")
-        return True  # proceed anyway — find_search_box may still succeed
-
-    async def submit_search(self, query_text: str) -> bool:
-        """Find search box, enter query, and submit.
-
-        Args:
-            query_text: Text to search for
-
-        Returns:
-            True if successful, False otherwise
-        """
-        # Click trigger to reveal overlay search UI if configured
-        if not await self._click_trigger():
-            return False
-
-        # Proactively hide any marketing/promo overlays that may block interaction
-        # or prevent the search bar from rendering (e.g. Shutterfly marketing-popup)
-        removed = await self._force_remove_overlays()
-        if removed > 0:
-            await asyncio.sleep(1.0)  # wait for page to render after overlay removal
-
-        # Find search box
-        search_selector = await self.find_search_box()
-        if not search_selector and removed > 0:
-            # Overlay was blocking — reload page (cookies may suppress popup now)
-            logger.info("Search box not found after overlay removal — reloading page")
-            await self.client.evaluate("location.reload()")
-            await asyncio.sleep(3.0)
-            await self._force_remove_overlays()
-            await asyncio.sleep(0.5)
-            search_selector = await self.find_search_box()
+    async def submit_search(self, query_text: str, *, selector: str | None = None) -> bool:
+        """Submit and require observable evidence that the search took effect."""
+        self.failure_reason = ""
+        search_selector = selector or await self.find_search_box()
         if not search_selector:
-            logger.error("Could not find search box")
+            self.failure_reason = "no actionable search input after checking search controls"
+            logger.error(self.failure_reason)
             return False
 
         try:
@@ -248,6 +313,7 @@ class SearchBoxFinder:
 
             # json.dumps output is a valid JS string literal, so the selector is safe to embed
             sel_js = json.dumps(safe_selector)
+            before = await self.client.evaluate(self._state_js)
 
             # Clear any existing text using multiple approaches for reliability
             # 1. Set value to empty (works for simple inputs)
@@ -292,6 +358,20 @@ class SearchBoxFinder:
                 else:
                     raise
             await asyncio.sleep(0.2)
+            # A search launcher can transfer focus to a second input in an overlay.
+            transferred = await self.client.evaluate(f"""(() => {{
+                const el = document.activeElement;
+                return el !== document.querySelector({sel_js}) &&
+                    el?.matches('input[type=search],input[role=searchbox],input[name=q]');
+            }})()""")
+            if transferred is True:
+                focused = await self._probe(["input:focus"])
+                if not focused:
+                    self.failure_reason = "search overlay did not expose an editable input"
+                    return False
+                safe_selector = focused
+                sel_js = json.dumps(focused)
+                self._opened = True
             # Select all and delete using keyboard
             await self.client.evaluate(
                 f"(function() {{ const el = document.querySelector({sel_js});"
@@ -324,11 +404,22 @@ class SearchBoxFinder:
             # Wait for autocomplete to load (many search boxes have autocomplete)
             await asyncio.sleep(1.0)
 
-            # Dismiss autocomplete dropdown with Escape before submitting.
-            # On sites like Sephora, Macys, Target the dropdown captures Enter
-            # and navigates to the first suggestion instead of the typed query.
-            await self.client.press_key("Escape")
-            await asyncio.sleep(0.3)
+            # Escape dismisses autocomplete, but would also close a search drawer.
+            drawer = self._opened or await self.client.evaluate(
+                f"""!!document.querySelector({sel_js})?.closest(
+                     'dialog,details,[role="dialog"],[class*="drawer" i],[class*="modal" i]')"""
+            )
+            if not drawer:
+                await self.client.press_key("Escape")
+                await asyncio.sleep(0.3)
+            ready = await self.client.evaluate(f"""(() => {{
+                    const input = document.querySelector({sel_js});
+                    return !!input && !!input.getClientRects().length && !input.disabled &&
+                        input.value === {json.dumps(query_text)};
+                }})()""")
+            if ready is not True:
+                self.failure_reason = "search input disappeared or did not retain the query"
+                return False
 
             # Submit based on strategy
             if self.config.submit_strategy == "enter":
@@ -356,11 +447,28 @@ class SearchBoxFinder:
                 logger.error(f"Invalid submit strategy: {self.config.submit_strategy}")
                 return False
 
-            logger.info(f"Successfully submitted search for: {query_text}")
-            return True
+            if await self._changed(before):
+                return True
+            if self.config.submit_strategy == "enter":
+                # Only retry a search form that still contains the requested text.
+                retried = await self.client.evaluate(f"""(() => {{
+                    const el = document.querySelector({sel_js});
+                    if (!el?.form || el.value !== {json.dumps(query_text)} ||
+                        !el.form.matches('[role=search], [action*="search" i]')) return false;
+                    el.form.requestSubmit();
+                    return true;
+                }})()""")
+                if retried is True and await self._changed(before):
+                    return True
+            self.failure_reason = (
+                "no navigation, changed results or visible empty state after submit"
+            )
+            logger.warning(self.failure_reason)
+            return False
 
         except Exception as e:
-            logger.error(f"Failed to submit search: {e}")
+            self.failure_reason = f"search interaction failed: {e}"
+            logger.error(self.failure_reason)
             return False
 
     async def _force_remove_overlays(self) -> int:
@@ -402,7 +510,8 @@ class SearchBoxFinder:
                         for (var j = 0; j < elements.length; j++) {
                             var el = elements[j];
                             var rect = el.getBoundingClientRect();
-                            if (rect.width > 200 && rect.height > 200) {
+                            if (!el.querySelector('input[type=search],input[name=q],[role=search]') &&
+                                rect.width > 200 && rect.height > 200) {
                                 el.style.display = 'none';
                                 hidden++;
                             }
@@ -417,24 +526,8 @@ class SearchBoxFinder:
                         var zIndex = parseInt(style.zIndex) || 0;
                         var isOverlay = zIndex > 100
                             && (style.position === 'fixed' || style.position === 'absolute');
-                        if (isOverlay) {
+                        if (isOverlay && !ov.querySelector('input[type=search],input[name=q],[role=search]')) {
                             ov.style.display = 'none';
-                            hidden++;
-                        }
-                    }
-                    // Hide any high-z-index fixed/absolute overlay blocking the page
-                    // (catch-all for auth dialogs, signup prompts, etc.)
-                    var allDivs = document.querySelectorAll('div[class]');
-                    for (var m = 0; m < allDivs.length; m++) {
-                        var d = allDivs[m];
-                        if (d.style.display === 'none') continue;
-                        var ds = window.getComputedStyle(d);
-                        var dz = parseInt(ds.zIndex) || 0;
-                        if (dz > 500
-                            && (ds.position === 'fixed' || ds.position === 'absolute')
-                            && d.getBoundingClientRect().width > 200
-                            && d.getBoundingClientRect().height > 200) {
-                            d.style.display = 'none';
                             hidden++;
                         }
                     }

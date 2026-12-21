@@ -149,6 +149,7 @@ class SearchAuditOrchestrator:
                 search,
                 llm_config=self.config.llm,
                 use_intelligent_fallback=search.use_intelligent_fallback,
+                results_config=self.config.site.results,
             )
         return self._search_finder
 
@@ -383,7 +384,7 @@ class SearchAuditOrchestrator:
             except ChallengeDetectedError as e:
                 kind, retryable, message = FAILURE_CHALLENGE, True, str(e)
             except QuerySubmitError as e:
-                kind, retryable, message = FAILURE_SUBMIT, True, str(e)
+                kind, retryable, message = FAILURE_SUBMIT, attempt == 0, str(e)
             except Exception as e:
                 error_kind = classify_error(e)
                 kind, retryable, message = error_kind.value, is_retryable(error_kind), str(e)
@@ -495,7 +496,12 @@ class SearchAuditOrchestrator:
             await self.modal_handler.dismiss_modals()
             await inject_human_behavior(client)
             if not await self.search_finder.submit_search(query.text):
-                raise QuerySubmitError(f"Failed to submit search for query: {query.text}")
+                challenge = await detect_challenge(client)
+                if challenge.detected:
+                    raise ChallengeDetectedError(challenge)
+                raise QuerySubmitError(
+                    self.search_finder.failure_reason or f"Search failed for {query.text}"
+                )
 
         # Wait for results
         await asyncio.sleep(self.config.run.post_submit_ms / 1000)

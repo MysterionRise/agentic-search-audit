@@ -34,6 +34,7 @@ CHALLENGE_TITLE_PATTERNS: list[str] = [
 
 # CSS selectors for known challenge page elements
 CHALLENGE_SELECTORS: list[str] = [
+    "#blockify-block-content",
     "#challenge-running",
     "#challenge-stage",
     ".cf-browser-verification",

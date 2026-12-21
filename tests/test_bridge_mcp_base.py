@@ -89,7 +89,7 @@ class TestNodeCheck:
             async def communicate() -> tuple[bytes, bytes]:
                 return output, b""
 
-            return SimpleNamespace(communicate=communicate)
+            return SimpleNamespace(communicate=communicate, returncode=0)
 
         return fake
 
@@ -118,13 +118,26 @@ class TestNodeCheck:
             with pytest.raises(BridgeEnvironmentError, match="nvm install 24"):
                 await check_node_version()
 
+    async def test_broken_node_reports_loader_failure(self) -> None:
+        async def broken(*args: Any, **kwargs: Any) -> Any:
+            async def communicate() -> tuple[bytes, bytes]:
+                return b"", b"dyld: Library not loaded: libllhttp.dylib\nother output"
+
+            return SimpleNamespace(communicate=communicate, returncode=-6)
+
+        with patch(
+            "agentic_search_audit.browser.bridge.node.asyncio.create_subprocess_exec", broken
+        ):
+            with pytest.raises(BridgeEnvironmentError, match="libllhttp.*PATH"):
+                await check_node_version()
+
     async def test_hanging_binary_times_out(self) -> None:
         async def hanging(*args: Any, **kwargs: Any) -> Any:
             async def communicate() -> tuple[bytes, bytes]:
                 await asyncio.sleep(10)
                 return b"", b""
 
-            return SimpleNamespace(communicate=communicate)
+            return SimpleNamespace(communicate=communicate, returncode=0)
 
         async def expire(coro: Any, timeout: float) -> Any:
             coro.close()  # never awaited on purpose; close it so no warning is raised

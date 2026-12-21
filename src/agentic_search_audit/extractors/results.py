@@ -9,6 +9,7 @@ bridge backends, where every ``evaluate`` is a tool call.
 
 import json
 import logging
+import re
 from typing import Final
 from urllib.parse import urljoin, urlparse
 
@@ -24,11 +25,16 @@ EXTRACT_RESULTS_JS: Final = r"""(function(cfg) {
   function q(parent, sel) {
     try { return parent.querySelector(sel); } catch (e) { return null; }
   }
+  function visible(el) {
+    return el.getClientRects().length && getComputedStyle(el).visibility === 'visible'
+        && !el.closest('[hidden],[aria-hidden=true]');
+  }
   function firstText(parent, sels) {
     for (var i = 0; i < sels.length; i++) {
-      var el = q(parent, sels[i]);
+      var el;
+      try { el = Array.from(parent.querySelectorAll(sels[i])).find(visible); } catch { continue; }
       if (!el) continue;
-      var t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
       if (t) return t.slice(0, cfg.maxTextChars);
     }
     return null;
@@ -48,6 +54,8 @@ EXTRACT_RESULTS_JS: Final = r"""(function(cfg) {
   for (var s = 0; s < cfg.itemSelectors.length; s++) {
     var found;
     try { found = document.querySelectorAll(cfg.itemSelectors[s]); } catch (e) { continue; }
+    found = Array.from(found).filter(p => visible(p) &&
+        (firstText(p, cfg.titleSelectors) || (p.matches('a[href]') && p.innerText.trim())));
     if (found.length) {
       nodes = Array.prototype.slice.call(found, 0, cfg.topK);
       used = cfg.itemSelectors[s];
@@ -64,7 +72,10 @@ EXTRACT_RESULTS_JS: Final = r"""(function(cfg) {
     }
     return {
       index: i,
-      title: firstText(p, cfg.titleSelectors),
+      title: firstText(p, cfg.titleSelectors) || p.innerText.trim().slice(0, cfg.maxTextChars),
+      product_type: firstText(p, ['[aria-label^="Category:"]', '.product-type', '[itemprop=category]']),
+      subtitle: firstText(p, ['.product-subtitle', '[class*="subtitle" i]', '[data-testid="subtitle"]']),
+      availability: firstText(p, ['.stock','.out-of-stock','.availability','[itemprop=availability]']),
       url: url,
       snippet: firstText(p, cfg.snippetSelectors),
       price: firstText(p, cfg.priceSelectors),
@@ -124,16 +135,12 @@ class ResultsExtractor:
         Returns:
             Number of matching result items currently in the DOM.
         """
-        for selector in self.config.item_selectors:
-            script = f"document.querySelectorAll({json.dumps(selector)}).length"
-            try:
-                count = coerce_int(await self.client.evaluate(script))
-            except Exception as e:
-                logger.debug(f"Counting '{selector}' failed: {e}")
-                continue
-            if count > 0:
-                return count
-        return 0
+        try:
+            raw = await self.client.evaluate(build_extract_results_js(self.config, top_k=0))
+            return coerce_int(raw.get("total")) if isinstance(raw, dict) else 0
+        except Exception as exc:
+            logger.debug("Counting visible result cards failed: %s", exc)
+            return 0
 
     async def extract_results(self, top_k: int = 10) -> list[ResultItem]:
         """Extract top-K search results from the page in one round trip.
@@ -172,7 +179,11 @@ class ResultsExtractor:
 
     def _to_result_item(self, rank: int, entry: dict[str, JsValue]) -> ResultItem:
         """Build a ``ResultItem`` from one entry of the extraction script's output."""
-        attributes: dict[str, str] = {}
+        attributes = {
+            key: value
+            for key in ("product_type", "subtitle", "availability")
+            if (value := _text(entry.get(key)))
+        }
 
         url = _text(entry.get("url"))
         if url:
@@ -227,10 +238,8 @@ class ResultsExtractor:
             for selector in self.config.no_results_selectors:
                 script = f"""
                 (function() {{
-                    var el = document.querySelector({json.dumps(selector)});
-                    if (!el) return false;
-                    var style = window.getComputedStyle(el);
-                    return style.display !== 'none' && style.visibility !== 'hidden';
+                    return Array.from(document.querySelectorAll({json.dumps(selector)})).some(
+                        el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible');
                 }})()
                 """
                 result = await self.client.evaluate(script)
@@ -242,8 +251,10 @@ class ResultsExtractor:
         # --- Strategy 2: heuristic text search, scoped to content area ---
         no_results_patterns = [
             "no results",
+            "aucun résultat",
             "no items found",
             "0 results",
+            "0 products found",
             "nothing found",
             "try a different search",
         ]
@@ -253,12 +264,11 @@ class ResultsExtractor:
         scope_script = """
         (function() {
             var container = document.querySelector('main, [role="main"], #content, .content');
-            if (container) return container.textContent.toLowerCase().slice(0, 50000);
+            if (container) return container.innerText.toLowerCase().slice(0, 50000);
             // Fallback: body text minus header/footer/nav
-            var clone = document.body.cloneNode(true);
-            var exclude = clone.querySelectorAll('header, footer, nav, [role="banner"], [role="contentinfo"], [role="navigation"]');
-            for (var i = 0; i < exclude.length; i++) exclude[i].remove();
-            return clone.textContent.toLowerCase().slice(0, 50000);
+            return Array.from(document.body.children)
+                .filter(el => !el.matches('header,footer,nav,[role=banner],[role=contentinfo],[role=navigation]') && el.getClientRects().length)
+                .map(el => el.innerText || '').join(' ').toLowerCase().slice(0,50000);
         })()
         """
 
@@ -268,7 +278,7 @@ class ResultsExtractor:
 
         scoped_text_lower = scoped_text.lower()
         for pattern in no_results_patterns:
-            if pattern in scoped_text_lower:
+            if re.search(r"\b" + re.escape(pattern) + r"\b", scoped_text_lower):
                 logger.info(f"Detected no results message: '{pattern}'")
                 return True
 

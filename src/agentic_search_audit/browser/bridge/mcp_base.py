@@ -57,7 +57,14 @@ _PAGE_GONE_MARKERS = (
     "session closed",
     "no such page",
 )
-_NOT_READY_MARKERS = ("could not connect", "failed to connect", "could not find chrome")
+_NOT_READY_MARKERS = (
+    "could not connect",
+    "failed to connect",
+    "could not find chrome",
+    "chrome is not found",
+    "chrome executable not found",
+    "executable doesn't exist",
+)
 _TIMEOUT_MARKERS = ("timed out", "timeout waiting", "request timeout")
 
 

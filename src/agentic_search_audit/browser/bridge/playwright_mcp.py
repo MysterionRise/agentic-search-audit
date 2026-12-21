@@ -15,6 +15,7 @@ from typing import Any
 from ...core.types import BridgeMode, BrowserCapabilities
 from .capabilities import LAUNCH_CAPABILITIES, real_profile_capabilities
 from .mcp_base import McpStdioTransportBase, SessionFactory, parse_json_block
+from .node import check_node_version
 from .transport import BridgeToolError, BridgeUnsupportedError
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ class PlaywrightMcpTransport(McpStdioTransportBase):
 
     name = "playwright_mcp"
     not_ready_help = (
-        "Playwright MCP could not reach a browser. For --extension install the "
+        "Playwright MCP could not reach a browser. Check that Chrome is installed. For --extension install the "
         '"Playwright MCP Chrome Extension" and keep Chrome open; for a CDP endpoint start '
         "Chrome with --remote-debugging-port and a non-default --user-data-dir."
     )
@@ -94,6 +95,8 @@ class PlaywrightMcpTransport(McpStdioTransportBase):
         return real_profile_capabilities(allow_profile_mutations=self.allow_profile_mutations)
 
     async def open(self) -> None:
+        if self._session_factory is None and self.server_command in ("node", "npx"):
+            await check_node_version(minimum=(18, 0, 0), server="Playwright MCP")
         if self._use_temp_output:
             self._output_dir = TemporaryDirectory(prefix="search-audit-playwright-mcp-")
             self.server_args = self.build_server_args() + ["--output-dir", self._output_dir.name]
