@@ -127,3 +127,35 @@ async def test_new_storefront_through_cli_uses_page_language(tmp_path, monkeypat
         assert await main_async() == 0
     rows = json.loads((tmp_path / "generated_queries.json").read_text())["queries"]
     assert [(q["lang"], q["text"]) for q in rows] == [("fr", "Sacs en cuir")]
+
+
+def test_filters_campaigns_and_ranks_entire_catalog_before_truncating():
+    page = storefront.CatalogPage("https://shop.example/")
+    page.feed(
+        '<html lang="en-GB">'
+        + "".join(
+            f'<a href="/collections/{i}">{label}</a>'
+            for i, label in enumerate(
+                ["New", "Gift Certificate", "Christmas deals", "Shop all", "All new"]
+                + [f"Paper {j}" for j in range(12)]
+                + ["Rubber Stamps"]
+            )
+        )
+        + '<a lang="en-US" href="/products/us">US edition</a></html>'
+    )
+    reasons: dict[str, str] = {}
+    rows = page.queries("en-GB", reasons)
+    assert [q.text for q in rows[:2]] == ["Paper 0", "Rubber Stamps"]
+    assert len(rows) == 13
+    assert "/collections/17" in reasons[rows[1].id]
+    assert rows == page.queries("en-GB")
+
+
+def test_french_promotions_and_nested_labels():
+    page = storefront.CatalogPage("https://shop.example/")
+    page.feed("""<html lang="fr"><a href="/collections/vente">JOYEUX SLIP DE NOËL 🎄
+        <span>Jusqu'à -50%</span>Découvrir</a>
+        <a href="/c-123-fete">FRENCH DAYS</a>
+        <a href="/c-123-pull"><span>Pull</span><span>100% coton</span></a>
+        <a href="/collections/short">Shorts £20</a></html>""")
+    assert [q.text for q in page.queries("fr")] == ["Pull 100% coton"]
