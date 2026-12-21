@@ -63,15 +63,19 @@ def review_item(record: AuditRecord, run_dir: Path) -> ReviewItem:
         None,
     )
     rank = None
-    if judge.status == "failed":
+    if record.page.result_state == "extraction_failed":
+        priority, reason = "Operational", "Extraction produced no usable results."
+        if judge.status == "failed":
+            reason += " Judge also failed."
+    elif judge.status == "skipped":
+        priority, reason = "Insufficient evidence", "Scoring skipped. Check the capture."
+    elif judge.status == "failed":
         http = re.search(r"(?:Error code:|HTTP)\s*([45]\d{2})\b", judge.rationale)
         detail = f" (HTTP {http[1]})" if http else ""
         priority, reason = (
             "Operational",
             f"Judge failed{detail}. The capture is available for review.",
         )
-    elif record.page.result_state == "extraction_failed":
-        priority, reason = "Operational", "Extraction produced no usable results."
     elif not ({"Screenshot", "Page evidence"} & links.keys()):
         priority, reason = "Insufficient evidence", "Page evidence is unavailable."
     elif not ranks and record.page.result_state != "no_results":
@@ -125,6 +129,9 @@ def write_queue(run_dir: Path, records: list[AuditRecord], failures: list[QueryF
     # A resumed run may have succeeded after a historical capture failure.
     completed = {(r.site, r.query.id, r.query.text) for r in records}
     latest = {(f.site, f.query.id, f.query.text): f for f in failures}
+    pending_judge = sum(
+        f.error_kind == "judge" and key not in completed for key, f in latest.items()
+    )
     for key, f in latest.items():
         if key not in completed:
             entries.append(
@@ -142,6 +149,15 @@ def write_queue(run_dir: Path, records: list[AuditRecord], failures: list[QueryF
     data = {
         "attempted": len(entries),
         "scored": len(scored),
+        "capture_failures": len(entries)
+        - len(records)
+        - pending_judge
+        + sum(r.page.result_state == "extraction_failed" for r in records),
+        "judge_failures": pending_judge
+        + sum(
+            r.judge.status == "failed" and r.page.result_state != "extraction_failed"
+            for r in records
+        ),
         "mean_fqi": sum(scored) / len(scored) if scored else None,
         "queries": [asdict(e) for e in entries],
     }
@@ -152,6 +168,7 @@ def write_queue(run_dir: Path, records: list[AuditRecord], failures: list[QueryF
         "<!doctype html><meta charset=utf-8><title>Search audit review queue</title>",
         "<h1>Search audit review queue</h1>",
         f"<p>{len(scored)} scored across {len(entries)} attempted queries.</p>",
+        f"<p>Capture failures {data['capture_failures']} · Judge failures {data['judge_failures']}</p>",
     ]
     for priority in order:
         group = [e for e in entries if e.priority == priority]
@@ -172,7 +189,7 @@ def write_queue(run_dir: Path, records: list[AuditRecord], failures: list[QueryF
     return path
 
 
-def replay(run_dir: Path) -> Path:
+def load_saved_run(run_dir: Path) -> tuple[list[AuditRecord], list[QueryFailure]]:
     audit, failures = run_dir / "audit.jsonl", run_dir / "failures.jsonl"
     if not audit.is_file() and not failures.is_file():
         raise ValueError(f"No audit.jsonl or failures.jsonl in {run_dir}")
@@ -190,4 +207,9 @@ def replay(run_dir: Path) -> Path:
         if failures.is_file()
         else []
     )
+    return records, failed
+
+
+def replay(run_dir: Path) -> Path:
+    records, failed = load_saved_run(run_dir)
     return write_queue(run_dir, records, failed)

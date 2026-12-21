@@ -86,6 +86,9 @@ async def test_capture_failure_resumes_through_orchestrator(tmp_path, monkeypatc
     )
     monkeypatch.setattr(SearchAuditOrchestrator, "_check_compliance", AsyncMock())
     monkeypatch.setattr(SearchAuditOrchestrator, "_run_expert_panel", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        "agentic_search_audit.judge.SearchQualityJudge.preflight", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(claude_chrome, "preflight", AsyncMock())
     fn = AsyncMock(side_effect=claude_chrome.CaptureError(kind, "operator attention needed"))
     monkeypatch.setattr(claude_chrome, "capture", fn)
