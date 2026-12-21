@@ -559,6 +559,7 @@ async def main_async() -> int:
         if args.auto_generate and args.queries:
             logger.error("Choose either --auto-generate or an explicit --queries file")
             return 1
+        reasons: dict[str, str] = {}
         if args.queries:
             queries = load_queries(args.queries, language(config.site.locale))
         else:
@@ -583,6 +584,7 @@ async def main_async() -> int:
                 pack,
                 locale=locale,
                 model_rank=args.auto_generate,
+                reasons=reasons,
                 limit=BASELINE_SIZE if not args.auto_generate else (args.max_queries or 26),
             )
         if not queries:
@@ -606,7 +608,8 @@ async def main_async() -> int:
         if args.dry_run:
             print(f"{config.site.url} ({config.site.locale}) — {len(queries)} queries")
             for q in queries:
-                print(f"  [{q.lang}] {q.text}")
+                reason = reasons.get(q.id, f"{args.queries} · explicit query")
+                print(f"  [{q.lang}] {q.text}  ({reason})")
             return 0
 
         # Run audit

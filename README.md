@@ -45,7 +45,7 @@ uv run search-audit --url https://www.example.com --queries examples/custom_quer
 uv run search-audit --site nike --browser chrome_devtools_mcp   # in your own Chrome
 ```
 
-Run from the repository root. A normal start selects up to ten queries from the matching storefront pack in its configured language. New storefronts draw terms from their own product data and catalog links. Preview the baseline with `--dry-run`. Add `--output DIR` to save a reusable `generated_queries.json`.
+Run from the repository root. A normal start selects up to ten queries from the matching storefront pack in its configured language. New storefronts draw terms from their own product data and catalog links. The baseline favors compact catalog names across product families and filters common promotions. Preview each query and its source with `--dry-run`. Add `--output DIR` to save a reusable `generated_queries.json`.
 
 ```bash
 uv run search-audit --url https://www.gucci.com/us/en/ --dry-run

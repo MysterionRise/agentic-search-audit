@@ -18,10 +18,91 @@ from ..core.types import AuditConfig, Query, QueryOrigin
 
 BASELINE_SIZE = 10
 _CATALOG_PATH = re.compile(
-    r"/(?:products?|produits?|produkte|productos?|collections?|categor(?:y|ies|ia|ias)|kategorie|shop|catalog(?:ue)?|p|c|ca|pr|pd)/|-[pc]-",
+    r"/(?:products?|produits?|produkte|productos?|collections?|categor(?:y|ies|ia|ias)|kategorie|shop|catalog(?:ue)?|p|c|ca|pr|pd)/|-[pc]-|/[cp]-[0-9]+-",
     re.I,
 )
 _GENERIC = {"shop", "shop now", "shop all", "view all", "see all", "learn more", "home", "sale"}
+
+
+# Promotions often precede the entire catalog, especially in seasonal menus.
+_PROMOTION = re.compile(
+    r"[€£$¥🎄]|(?<!100)%|\b(?:USD|EUR|GBP|JPY|CAD|AUD)\s*\d|\d\s*(?:USD|EUR|GBP|JPY|CAD|AUD)\b|"
+    r"\b(?:sale|deals?|discount|black friday|christmas|noël|soldes|promo(?:tions?)?|"
+    r"french days|happy week[ -]end|vente flash|jours éclair|vu à la télé|découvrir|livraison|réduction|offres?|geschenke|rabatt|weihnachten|rebajas|navidad)\b|"
+    r"^(?:shop all|shop now|gifts?|gift (?:card|certificate)s?|idées cadeaux|cadeaux|"
+    r"trouver le cadeau|nouvelle collection|top ventes|petits prix|coup de cœur|tenues de fête)\b",
+    re.I,
+)
+_GENERIC.update(
+    {
+        "new",
+        "new in",
+        "new arrivals",
+        "popular",
+        "bestsellers",
+        "nouveautés",
+        "nouveau",
+        "nouveaux",
+        "neu",
+        "novedades",
+        "all",
+        "voir tout",
+        "lots",
+        "all new",
+        "grandes tailles",
+        "lots surprises",
+        "lots à personnaliser",
+    }
+)
+_CONNECTORS = {
+    "and",
+    "the",
+    "for",
+    "of",
+    "en",
+    "et",
+    "les",
+    "pour",
+    "de",
+    "des",
+    "lot",
+    "lots",
+    "with",
+}
+
+
+def _matches_locale(declared: str, locale: str) -> bool:
+    """A language without a region is compatible with any matching regional tag."""
+    tag = declared.casefold().replace("_", "-")
+    target = locale.casefold().replace("_", "-")
+    return language(tag) == language(target) and (
+        "-" not in tag or "-" not in target or tag == target
+    )
+
+
+def _ranked_terms(terms: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Prefer compact names. Give each product family a turn before related variants."""
+
+    def specificity(term: tuple[str, str]) -> int:
+        text, _ = term
+        if text.lower().startswith(("lots de ", "lot de ", "collection ", "tendance ")):
+            return 1
+        if "/" in text or " & " in text or ", " in text or len(text.split()) > 6:
+            return 2
+        if 2 <= len(text.split()) <= 4:
+            return 0
+        return 1
+
+    used: set[str] = set()
+    distinct, variants = [], []
+    for term in sorted(terms, key=specificity):
+        words = set(re.findall(r"\w+", term[0].casefold())) - _CONNECTORS
+        if words & used:
+            variants.append(term)
+        else:
+            distinct.append(term)
+            used.update(words)
+    return distinct + variants
 
 
 def language(locale: str) -> str:
@@ -99,12 +180,14 @@ class CatalogPage(HTMLParser):
         self.url = url
         self.locale = ""
         self.links: list[tuple[str, str]] = []
+        self.sources: dict[str, str] = {}
         self.products: list[tuple[str, str]] = []
         self._stack: list[tuple[str, str]] = []
         self._capture: str | None = None
         self._pieces: list[str] = []
         self._label = ""
         self._lang = ""
+        self._link_path = ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         fields = dict(attrs)
@@ -137,6 +220,7 @@ class CatalogPage(HTMLParser):
             if fields.get("href") and in_store and _CATALOG_PATH.search(urlsplit(href).path):
                 self._capture, self._pieces = tag, []
                 self._label = fields.get("aria-label") or ""
+                self._link_path = urlsplit(href).path
                 self._lang = fields.get("hreflang") or lang
         elif tag == "script" and fields.get("type") == "application/ld+json":
             self._capture, self._pieces, self._lang = tag, [], lang
@@ -149,7 +233,14 @@ class CatalogPage(HTMLParser):
         if self._capture == tag:
             value = "".join(self._pieces).strip()
             if tag == "a":
-                self.links.append((value or self._label, self._lang))
+                label = (
+                    " ".join(piece.strip() for piece in self._pieces if piece.strip())
+                    or self._label
+                )
+                self.links.append((label, self._lang))
+                self.sources.setdefault(
+                    " ".join(label.split()).casefold(), f"catalog link {self._link_path}"
+                )
             else:
                 try:
                     self._products(json.loads(value), self._lang)
@@ -178,25 +269,19 @@ class CatalogPage(HTMLParser):
                     and same_storefront(self.url, urljoin(self.url, url))
                 ):
                     self.products.append((name, lang))
+                    self.sources[" ".join(name.split()).casefold()] = "structured product name"
             for value in node.values():
                 if isinstance(value, (list, dict)):
                     self._products(value, lang)
 
-    def queries(self, locale: str) -> list[Query]:
+    def queries(self, locale: str, reasons: dict[str, str] | None = None) -> list[Query]:
         lang = language(locale)
-        requested, observed = (
-            tag.replace("_", "-").lower().split("-") for tag in (locale, self.locale)
-        )
-        if (
-            not lang
-            or (self.locale and language(self.locale) != lang)
-            or (len(requested) == len(observed) == 2 and requested != observed)
-        ):
+        if not lang or (self.locale and not _matches_locale(self.locale, locale)):
             raise ValueError(
                 f"Storefront language {self.locale or 'unknown'} and requested locale {locale or 'unknown'} need to agree. Check the URL or supply --queries."
             )
         seen = set()
-        queries = []
+        eligible = []
         for pair in zip_longest(self.links, self.products):
             for term in pair:
                 if not term:
@@ -205,9 +290,9 @@ class CatalogPage(HTMLParser):
                 text = " ".join(text.split())
                 key = text.casefold()
                 if (
-                    declared
-                    and language(declared) != lang
+                    (declared and not _matches_locale(declared, locale))
                     or not 2 <= len(text) <= 100
+                    or _PROMOTION.search(text)
                     or key in _GENERIC
                     or key in seen
                     or not any(c.isalpha() for c in text)
@@ -217,10 +302,17 @@ class CatalogPage(HTMLParser):
                 if lang == "en" and re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", text):
                     continue
                 seen.add(key)
-                token = hashlib.sha256(f"{self.url}\n{lang}\n{key}".encode()).hexdigest()[:16]
-                queries.append(
-                    Query(id=f"catalog_{token}", text=text, lang=lang, origin=QueryOrigin.GENERATED)
+                eligible.append((text, key))
+
+        queries = []
+        for text, key in _ranked_terms(eligible):
+            token = hashlib.sha256(f"{self.url}\n{lang}\n{key}".encode()).hexdigest()[:16]
+            query = Query(id=f"catalog_{token}", text=text, lang=lang, origin=QueryOrigin.GENERATED)
+            if reasons is not None:
+                reasons[query.id] = (
+                    f"{self.sources.get(key, 'catalog term')} · ranked by specificity and variety"
                 )
+            queries.append(query)
         return queries
 
 
@@ -276,6 +368,7 @@ async def storefront_baseline(
     *,
     locale: str | None,
     model_rank: bool = False,
+    reasons: dict[str, str] | None = None,
     limit: int = BASELINE_SIZE,
 ) -> list[Query]:
     """Prefer a named site's local pack, otherwise use the storefront's own catalog."""
@@ -286,11 +379,15 @@ async def storefront_baseline(
         candidates = curated_baseline(
             load_queries(site_pack, language(config.site.locale)), config.site.locale
         )
+        if reasons is not None:
+            reasons.update(
+                {q.id: f"{site_pack} · authored order for {config.site.locale}" for q in candidates}
+            )
         log.info("Selected %s storefront-language queries from %s", len(candidates), site_pack)
     if not candidates:
         page = await fetch_storefront(config, locale)
         config.site.locale = locale or page.locale
-        candidates = page.queries(config.site.locale)
+        candidates = page.queries(config.site.locale, reasons)
         source = page.url
         if not candidates:
             raise ValueError(
