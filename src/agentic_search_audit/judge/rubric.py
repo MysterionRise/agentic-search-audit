@@ -288,6 +288,9 @@ def format_results_for_judge(results: list) -> str:
         }
 
         # Add PDP data when available
+        for field in ("product_type", "subtitle", "availability"):
+            if item.attributes.get(field):
+                entry[field] = item.attributes[field]
         if item.attributes.get("pdp_analyzed") == "true":
             pdp_data: dict[str, str | None] = {}
             for key, value in item.attributes.items():

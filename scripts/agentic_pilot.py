@@ -114,6 +114,7 @@ async def run_site(site: str, backend: str, out: Path, completed: set[tuple[str,
                         Ladder(config, client, work).run(task, index), 150
                     )
                     row["titles"] = trial.result_titles
+                    row["cards"] = trial.result_details
                     row["steps"] = [asdict(s) for s in trial.steps]
                     failed = next((s for s in trial.steps if s.status == "fails"), None)
                     if failed:
@@ -137,6 +138,19 @@ async def run_site(site: str, backend: str, out: Path, completed: set[tuple[str,
                     matched = next(
                         (t for t in row["titles"] if all(re.search(c, t, re.I) for c in criteria)),
                         None,
+                    )
+                    row["card_match"] = any(
+                        all(
+                            re.search(
+                                c,
+                                " ".join(
+                                    card.get(k, "") for k in ("title", "product_type", "subtitle")
+                                ),
+                                re.I,
+                            )
+                            for c in criteria
+                        )
+                        for card in row.get("cards", [])
                     )
                     row["status"] = "matched" if matched else "no_confirmed_match"
                     row["matched_title"] = matched

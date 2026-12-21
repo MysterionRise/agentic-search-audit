@@ -26,6 +26,7 @@ site:
     use_intelligent_fallback: true
   results:
     item_selectors:
+      - '.thumbnailcard'
       - 'div[class*="product-card"]'
       - 'div[class*="ProductCard"]'
       - 'div[class*="search-result"]'
@@ -33,11 +34,13 @@ site:
       - 'li[class*="product"]'
       - 'a[class*="product"]'
     title_selectors:
+      - '[aria-label^="Title:"]'
       - 'h2'
       - 'h3'
       - '[class*="title"]'
       - '[class*="name"]'
     price_selectors:
+      - '[aria-label^="Starting at"]'
       - '[class*="price"]'
       - 'span[class*="Price"]'
     image_selectors:

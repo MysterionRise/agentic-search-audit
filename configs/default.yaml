@@ -10,19 +10,38 @@ site:
       - 'input[aria-label*="Search" i]'
       - 'input[name="q"]'
       - 'input[placeholder*="Search" i]'
+      - 'input[role="searchbox"]'
+      - 'input[placeholder*="recherch" i]'
+      - 'input[aria-label*="recherch" i]'
+      - 'input[name="search"]'
+      - 'input[aria-label="autocomplete-input"]'
     submit_strategy: "enter"  # or "clickSelector"
     submit_selector: null
 
   results:
     item_selectors:
+      - '.dfd-card-type-product'
+      - '.snize-product'
+      - '.sf-product-grid-root article'
       - '[data-test*="product-card"]'
+      - '.thumbnailcard'
+      - 'li[itemtype$="/Product"]'
+      - '.grid__item .card-wrapper'
+      - 'article.result'
+      - 'li.product-item'
+      - '.product-grid .product'
       - '[data-testid*="product"]'
       - '.product-card'
       - 'a[href*="/p/"]'
     title_selectors:
+      - '.dfd-card-title'
+      - '.snize-title'
       - 'h1'
       - 'h2'
       - 'h3'
+      - 'h4'
+      - '[itemprop="name"]'
+      - '[aria-label^="Title:"]'
       - '.product-title'
       - 'a[title]'
     url_attr: 'href'
@@ -31,9 +50,13 @@ site:
       - '.description'
       - 'p'
     price_selectors:
+      - '.dfd-card-price'
+      - '.snize-price'
       - '.product-price'
       - '[data-test*="price"]'
       - '.price'
+      - 'product-price'
+      - '[aria-label^="Starting at"]'
     image_selectors:
       - 'img'
       - '[data-testid="product-image"]'

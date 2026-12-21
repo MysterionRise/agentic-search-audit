@@ -179,3 +179,59 @@ class TestSnapshotDataIntegrity:
         assert "Adidas" in fashion_store_html
         assert "Zara" in fashion_store_html
         assert "search" in fashion_store_html.lower()
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio(loop_scope="module")
+async def test_hidden_duplicate_and_dynamic_result_grid(browser: Any) -> None:
+    client = await _client_for(
+        browser,
+        """
+        <input name=q hidden><input name=q disabled>
+        <button aria-label="Search" onclick="document.querySelector('dialog').showModal()">Open</button>
+        <dialog><form role="search" onsubmit="event.preventDefault();document.querySelector('article').hidden=false">
+          <input name=q></form>
+          <div class=product-card hidden><h2>Old</h2></div>
+          <article class="thumbnailcard" hidden>
+            <a href="/p/book"><span aria-label="Title: Create Your Own">Create Your Own</span>
+            <span aria-label="Category: Photo Book">Photo Book</span>
+            <span class=stock>Available</span><span class=price>$19</span></a>
+          </article>
+        </dialog>""",
+    )
+    try:
+        finder = SearchBoxFinder(
+            client, SearchConfig(), LLMConfig(), use_intelligent_fallback=False
+        )
+        extractor = ResultsExtractor(client, ResultsConfig(), "https://example.org")
+        assert await extractor.count_visible_results() == 0
+        assert await finder.submit_search("photo book")
+        assert await extractor.count_visible_results() == 1
+        (item,) = await extractor.extract_results()
+        assert item.title == "Create Your Own"
+        assert item.price == "$19"
+        assert item.attributes == {"product_type": "Photo Book", "availability": "Available"}
+    finally:
+        await client._page.close()
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio(loop_scope="module")
+async def test_clickable_sticky_header_and_overlay_transfer(browser: Any) -> None:
+    client = await _client_for(
+        browser,
+        """
+        <div role=menu aria-hidden=true><input name=q onclick="document.querySelector('dialog').showModal()"></div>
+        <dialog><form role=search onsubmit="event.preventDefault();document.querySelector('main').innerText='0 products found'">
+        <input type=search autofocus></form><main></main></dialog>""",
+    )
+    try:
+        finder = SearchBoxFinder(
+            client, SearchConfig(), LLMConfig(), use_intelligent_fallback=False
+        )
+        assert await finder.submit_search("nothing")
+        assert await ResultsExtractor(
+            client, ResultsConfig(), "https://example.org"
+        ).check_for_no_results()
+    finally:
+        await client._page.close()

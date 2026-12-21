@@ -84,6 +84,7 @@ class QueryRun:
     challenge_before: str | None = None
     challenge_after: str | None = None
     result_titles: list[str] = field(default_factory=list)
+    result_details: list[dict[str, str]] = field(default_factory=list)
     explicit_no_results: bool = False
     results: int = 0
     html_chars: int | None = None
@@ -165,10 +166,17 @@ class Ladder:
             run.steps.append(StepResult("search_box", "skipped", 0, "search_url_template"))
         else:
             finder = SearchBoxFinder(
-                client, config.site.search, llm_config=config.llm, use_intelligent_fallback=False
+                client,
+                config.site.search,
+                llm_config=config.llm,
+                use_intelligent_fallback=False,
+                results_config=config.site.results,
             )
 
+            selector = None
+
             async def search_box() -> tuple[str, str]:
+                nonlocal selector
                 selector = await finder.find_search_box()
                 return ("works", selector) if selector else ("fails", "no selector matched")
 
@@ -183,11 +191,12 @@ class Ladder:
                 url = template.replace("{query}", quote_plus(query.text))
                 await client.navigate(url, wait_until="domcontentloaded")
                 return "works", url
-            finder = SearchBoxFinder(
-                client, config.site.search, llm_config=config.llm, use_intelligent_fallback=False
+            ok = await finder.submit_search(query.text, selector=selector)
+            return (
+                ("works", "submitted")
+                if ok
+                else ("fails", finder.failure_reason or "submit_search returned False")
             )
-            ok = await finder.submit_search(query.text)
-            return ("works", "submitted") if ok else ("fails", "submit_search returned False")
 
         if await self.step(run, "submit", submit) == "fails":
             run.total_ms = int((time.monotonic() - started) * 1000)
@@ -237,6 +246,11 @@ class Ladder:
             items = await self.results.extract_results(top_k=config.run.top_k)
             run.results = len(items)
             run.result_titles = [item.title for item in items if item.title]
+            run.result_details = [
+                dict(title=item.title, price=item.price or "", **item.attributes)
+                for item in items
+                if item.title
+            ]
             with_content = sum(1 for item in items if item.title or item.price)
             if not items:
                 return "fails", "0 items"

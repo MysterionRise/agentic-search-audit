@@ -11,6 +11,7 @@ site:
   url: "https://www.neweracap.com"
   search:
     input_selectors:
+      - 'input.header-v3__search-input'
       # Primary — unique ID
       - '#search-input'
       # Structural selectors
@@ -24,7 +25,7 @@ site:
       # Generic fallbacks
       - 'input[type="search"]'
       - 'input[name="q"]'
-    trigger_selector: '.search-icon-item'
+    trigger_selector: 'button[aria-label="Search" i], .search-icon-item'
     search_url_template: "https://www.neweracap.com/search?q={query}"
     submit_strategy: "enter"
     use_intelligent_fallback: true

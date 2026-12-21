@@ -466,6 +466,11 @@ class SearchConfig(BaseModel):
             'input[aria-label*="Search" i]',
             'input[name="q"]',
             'input[placeholder*="Search" i]',
+            'input[role="searchbox"]',
+            'input[placeholder*="recherch" i]',
+            'input[aria-label*="recherch" i]',
+            'input[name="search"]',
+            'input[aria-label="autocomplete-input"]',
         ],
         description="CSS selectors for search input",
     )
@@ -500,7 +505,16 @@ class ResultsConfig(BaseModel):
 
     item_selectors: list[str] = Field(
         default=[
+            ".dfd-card-type-product",
+            ".snize-product",
+            ".sf-product-grid-root article",
             '[data-test*="product-card"]',
+            ".thumbnailcard",
+            'li[itemtype$="/Product"]',
+            ".grid__item .card-wrapper",
+            "article.result",
+            "li.product-item",
+            ".product-grid .product",
             '[data-testid*="product"]',
             ".product-card",
             'a[href*="/p/"]',
@@ -508,7 +522,18 @@ class ResultsConfig(BaseModel):
         description="Selectors for result items",
     )
     title_selectors: list[str] = Field(
-        default=["h1", "h2", "h3", ".product-title", "a[title]"],
+        default=[
+            ".dfd-card-title",
+            ".snize-title",
+            '[aria-label^="Title:"]',
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            ".product-title",
+            '[itemprop="name"]',
+            "a[title]",
+        ],
         description="Selectors for result titles",
     )
     url_attr: str = Field(default="href", description="Attribute containing result URL")
@@ -517,7 +542,15 @@ class ResultsConfig(BaseModel):
         description="Selectors for snippets",
     )
     price_selectors: list[str] = Field(
-        default=[".product-price", '[data-test*="price"]', ".price"],
+        default=[
+            ".dfd-card-price",
+            ".snize-price",
+            ".product-price",
+            '[data-test*="price"]',
+            ".price",
+            "product-price",
+            '[aria-label^="Starting at"]',
+        ],
         description="Selectors for prices",
     )
     image_selectors: list[str] = Field(

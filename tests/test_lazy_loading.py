@@ -46,7 +46,7 @@ async def test_count_visible_results_returns_count():
     from agentic_search_audit.extractors.results import ResultsExtractor
 
     client = AsyncMock()
-    client.evaluate = AsyncMock(return_value=7)
+    client.evaluate = AsyncMock(return_value={"total": 7})
     config = ResultsConfig(item_selectors=[".product-card"])
     extractor = ResultsExtractor(client, config, "https://example.com")
 
@@ -60,13 +60,15 @@ async def test_count_visible_results_fallback_selectors():
     from agentic_search_audit.extractors.results import ResultsExtractor
 
     client = AsyncMock()
-    # First selector returns 0, second returns 3
-    client.evaluate = AsyncMock(side_effect=[0, 3])
+    # Both selectors are evaluated in one browser call.
+    client.evaluate = AsyncMock(return_value={"selector": ".product-card", "total": 3})
     config = ResultsConfig(item_selectors=[".nope", ".product-card"])
     extractor = ResultsExtractor(client, config, "https://example.com")
 
     count = await extractor.count_visible_results()
     assert count == 3
+    client.evaluate.assert_awaited_once()
+    assert ".nope" in client.evaluate.call_args.args[0]
 
 
 @pytest.mark.unit

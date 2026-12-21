@@ -20,7 +20,10 @@ def parse_node_version(text: str) -> NodeVersion:
 
 
 async def check_node_version(
-    minimum: NodeVersion = CHROME_DEVTOOLS_MCP_MIN_NODE, command: str = "node"
+    minimum: NodeVersion = CHROME_DEVTOOLS_MCP_MIN_NODE,
+    command: str = "node",
+    *,
+    server: str = "chrome-devtools-mcp",
 ) -> NodeVersion:
     """Fail fast, with the fix, when ``node`` is missing or too old.
 
@@ -35,7 +38,7 @@ async def check_node_version(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=5)
     except FileNotFoundError as exc:
         raise BridgeEnvironmentError(
             f"'{command}' not found on PATH. Install Node >= {want} "
@@ -44,6 +47,12 @@ async def check_node_version(
     except TimeoutError as exc:
         raise BridgeEnvironmentError(f"'{command} --version' did not answer in 5s") from exc
 
+    if proc.returncode:
+        detail = err.decode(errors="replace").strip().splitlines()
+        raise BridgeEnvironmentError(
+            f"{command} --version exited with {proc.returncode}: "
+            f"{detail[0][:300] if detail else 'no diagnostic'}. Check PATH and reinstall Node >= {want}."
+        )
     try:
         found = parse_node_version(out.decode(errors="replace"))
     except ValueError as exc:
@@ -51,7 +60,7 @@ async def check_node_version(
     if found < minimum:
         have = ".".join(map(str, found))
         raise BridgeEnvironmentError(
-            f"node {have} is older than the {want} required by chrome-devtools-mcp; run "
+            f"node {have} is older than the {want} required by {server}; run "
             "`nvm use 24` (or set run.bridge.server_command to an npx from a newer Node)."
         )
     return found
