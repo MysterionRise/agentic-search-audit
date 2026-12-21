@@ -370,7 +370,7 @@ class DimensionDiagnosis(BaseModel):
 class JudgeScore(BaseModel):
     """LLM judge scoring for a search query using the FQI model."""
 
-    status: Literal["ok", "failed"] = "ok"
+    status: Literal["ok", "failed", "skipped"] = "ok"
     query_understanding: DimensionDiagnosis = Field(
         description="Query understanding score and diagnosis"
     )
@@ -393,6 +393,24 @@ class JudgeScore(BaseModel):
         default_factory=list, description="Per-result evidence with rank and reason"
     )
     schema_version: str = Field(default="2.1", description="Schema version for compatibility")
+
+    @classmethod
+    def unscored(cls, reason: str, *, skipped: bool = False) -> "JudgeScore":
+        """Preserve the record schema while excluding unavailable scores from FQI."""
+
+        def missing() -> DimensionDiagnosis:
+            return DimensionDiagnosis(score=0, diagnosis=reason)
+
+        return cls(
+            status="skipped" if skipped else "failed",
+            query_understanding=missing(),
+            results_relevance=missing(),
+            result_presentation=missing(),
+            advanced_features=missing(),
+            error_handling=missing(),
+            rationale=reason if skipped else f"LLM evaluation failed: {reason}",
+            issues=[reason],
+        )
 
     @model_validator(mode="after")
     def _compute_fqi(self) -> "JudgeScore":

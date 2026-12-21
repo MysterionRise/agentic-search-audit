@@ -32,6 +32,7 @@ from .types import (
     BrowserBackend,
     BrowserClient,
     ExpertInsight,
+    JudgeScore,
     PageArtifacts,
     Query,
     QueryFailure,
@@ -103,6 +104,7 @@ class SearchAuditOrchestrator:
         self.client: BrowserClient | None = client
         self._client_factory = client_factory
         self.judge: SearchQualityJudge | None = None
+        self._judge_error: str | None = None
         self.reporter: ReportGenerator | None = None
         self.compliance_checker: ComplianceChecker | None = None
 
@@ -179,7 +181,12 @@ class SearchAuditOrchestrator:
         if self.client is None and run.browser_backend != BrowserBackend.CLAUDE_IN_CHROME:
             factory = self._client_factory or create_browser_client
             self.client = factory(run, self.config.site.locale)
-        self.judge = SearchQualityJudge(llm, rate_limiter=self._llm_rate_limiter, seed=run.seed)
+        self._judge_error = None
+        try:
+            self.judge = SearchQualityJudge(llm, rate_limiter=self._llm_rate_limiter, seed=run.seed)
+        except (ValueError, ImportError) as exc:
+            self.judge = None
+            self._judge_error = str(exc)
         self.reporter = ReportGenerator(self.config, self.run_dir)
         robots_policy = RobotsPolicy(
             user_agent=self.config.compliance.user_agent,
@@ -214,6 +221,15 @@ class SearchAuditOrchestrator:
 
         await self._check_compliance()
         self._log_time_budget()
+        if any(q.id not in completed_ids for q in self.queries):
+            if self.judge is not None:
+                self._judge_error = await self.judge.preflight()
+            if self._judge_error:
+                logger.warning(
+                    "Judge unavailable (%s). Continuing capture. Recover later with search-audit --rescore-run %s",
+                    self._judge_error,
+                    self.run_dir,
+                )
 
         if self.config.run.browser_backend == BrowserBackend.CLAUDE_IN_CHROME:
             await self._run_claude_queries(completed_ids)
@@ -604,16 +620,23 @@ class SearchAuditOrchestrator:
 
     async def _judge_query(self, captured: CapturedQuery) -> AuditRecord:
         """Score a captured query with the LLM judge."""
-        if self.judge is None:
-            raise RuntimeError("Judge not initialized")
-        judge_score = await self.judge.evaluate(
-            query=captured.query,
-            results=captured.items,
-            page_url=captured.url,
-            html_content=captured.html,
-            site_name=str(self.config.site.url),
-            locale=self.config.site.locale,
-        )
+        if captured.page.result_state == "extraction_failed":
+            judge_score = JudgeScore.unscored("Extraction produced no usable results", skipped=True)
+        elif self._judge_error or self.judge is None:
+            judge_score = JudgeScore.unscored(self._judge_error or "Judge not initialized")
+        else:
+            try:
+                judge_score = await self.judge.evaluate(
+                    query=captured.query,
+                    results=captured.items,
+                    page_url=captured.url,
+                    html_content=captured.html,
+                    site_name=str(self.config.site.url),
+                    locale=self.config.site.locale,
+                )
+            except Exception as exc:
+                logger.warning("Saving capture after judge error: %s", type(exc).__name__)
+                judge_score = JudgeScore.unscored(type(exc).__name__)
         return AuditRecord(
             site=str(self.config.site.url),
             query=captured.query,

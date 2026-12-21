@@ -89,7 +89,12 @@ class ReportGenerator:
         write_queue(self.run_dir, records, failures)
         for record in records:
             if not record.has_quality_score:
-                kind = "judge" if record.judge.status == "failed" else "extraction_failed"
+                if record.page.result_state == "extraction_failed":
+                    kind = "extraction_failed"
+                elif record.judge.status == "skipped":
+                    kind = "insufficient_evidence"
+                else:
+                    kind = "judge"
                 failures.append(
                     QueryFailure(
                         site=record.site,

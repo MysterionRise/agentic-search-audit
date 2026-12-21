@@ -335,6 +335,16 @@ Examples:
     parser.add_argument(
         "--triage-run", type=Path, help="Build an evidence-linked review queue from a saved run"
     )
+    parser.add_argument(
+        "--rescore-run",
+        type=Path,
+        help="Recover unscored saved results without launching a browser",
+    )
+    parser.add_argument(
+        "--rescore-all",
+        action="store_true",
+        help="Also reevaluate previously successful judgments in the new output",
+    )
     return parser.parse_args()
 
 
@@ -351,6 +361,20 @@ async def main_async() -> int:
     logger = logging.getLogger(__name__)
 
     try:
+        if args.rescore_all and not args.rescore_run:
+            raise ValueError("--rescore-all requires --rescore-run")
+        if args.rescore_run and (
+            args.triage_run
+            or args.compare
+            or args.queries
+            or args.dry_run
+            or args.auto_generate
+            or args.url
+            or args.max_queries is not None
+        ):
+            raise ValueError(
+                "Use --rescore-run with an existing capture directory and judge configuration only"
+            )
         if args.triage_run:
             from ..report.triage import replay
 
@@ -552,6 +576,20 @@ async def main_async() -> int:
             site_config_path=site_config_path,
             overrides=overrides,
         )
+
+        if args.rescore_run:
+            from ..judge.rescore import rescore_run
+
+            destination, failed = await rescore_run(
+                args.rescore_run,
+                config,
+                output=args.output,
+                rescore_all=args.rescore_all,
+                locale=args.locale,
+                generate_pdf=args.pdf,
+            )
+            print(f"Reviewer queue saved to {destination / 'review-queue.html'}")
+            return 1 if failed else 0
 
         configured_locale = config.site.locale
         if args.locale:

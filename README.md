@@ -125,6 +125,20 @@ Every new report links to a reviewer queue. Replay uses the LLM judgments and ar
 
 The four-domain pilot includes a blinded review sheet. Run `uv run python scripts/review_pilot.py runs/evaluation-pilot` to generate it from the retained sample. After the reviewer downloads the verdicts, add `--labels PATH/holdout-labels.json` to compare the two top-ten rankings. [Browser setup](docs/BROWSER_BACKENDS.md#attended-claude-in-chrome-audits) · [Pilot results](docs/spike/20261216-agentic/summary.md)
 
+### Recover failed judgments
+
+The audit checks judge availability before browser work. If the judge is unavailable, the audit keeps the capture and flags the missing score. After fixing the model or credentials, run the following on a saved single-site directory.
+
+```bash
+uv run search-audit --rescore-run runs/<host>/<timestamp> --config path/to/config.yaml
+```
+
+Recovery sends saved queries, result fields and URLs to the configured judge without launching a browser. It omits screenshots and raw HTML. It retries unscored usable captures and explicit zero-result states. Add `--rescore-all` to score every eligible row with one model. Existing scores otherwise carry forward. Use `--locale` to supply a regional locale when only a language was saved.
+
+The new `rescored/<UTC timestamp>/` directory contains its own audit, reports, queue and `judge-source.json` with the selected query IDs, model, rubric and counts. Use `--output` to choose a new directory. Recovery exits nonzero if any selected judgment fails. Keep the original evidence directory for the report links.
+
+The [latest pilot](docs/spike/20261221-reliability/evaluation.md) covers recovery and a provisional blinded comparison. The queue missed a high-severity case in the model review. Check low scores alongside flagged queries until human validation is complete.
+
 ## Running it responsibly
 
 - Requests are rate-limited (`run.throttle_rps`) and robots.txt is respected unless you

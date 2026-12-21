@@ -139,6 +139,41 @@ class SearchQualityJudge:
             raise ValueError(f"Unsupported LLM provider: {config.provider}")
 
         self.schema = get_judge_schema()
+        self.unavailable_reason: str | None = None
+
+    async def preflight(self) -> str | None:
+        """Probe model discovery once, without submitting a query or switching providers."""
+        self.unavailable_reason = None
+        client = self._anthropic_client or self.client
+        try:
+            models = await asyncio.wait_for(
+                client.with_options(max_retries=0, timeout=4).models.list(), timeout=5
+            )
+        except Exception as exc:
+            status = getattr(exc, "status_code", None)
+            if status in (401, 403):
+                self.unavailable_reason = f"Judge credentials rejected (HTTP {status})"
+            elif isinstance(exc, TimeoutError) or type(exc).__name__ in (
+                "APIConnectionError",
+                "APITimeoutError",
+            ):
+                self.unavailable_reason = "Judge endpoint unreachable or timed out"
+            else:
+                # Some compatible servers implement chat but no model-list endpoint.
+                logger.warning(
+                    "Judge discovery inconclusive (%s). Will try scoring.", type(exc).__name__
+                )
+        else:
+            listed = getattr(models, "data", None)
+            if (
+                self.config.provider == "vllm"
+                and isinstance(listed, list)
+                and self.config.model not in {getattr(m, "id", None) for m in listed}
+            ):
+                self.unavailable_reason = (
+                    f"Configured model {self.config.model} is not served by the vLLM endpoint"
+                )
+        return self.unavailable_reason
 
     async def evaluate(
         self,
@@ -162,6 +197,8 @@ class SearchQualityJudge:
         Returns:
             Judge scores and evidence
         """
+        if self.unavailable_reason:
+            return JudgeScore.unscored(self.unavailable_reason)
         logger.info(f"Evaluating query: {query.text}")
 
         # Prepare prompt
@@ -181,19 +218,12 @@ class SearchQualityJudge:
             judge_score = self._parse_response(response)
         except Exception as e:
             logger.error(f"LLM evaluation failed for query '{query.text}': {e}")
-            # Return degraded score so the audit can continue
-            from ..core.types import DimensionDiagnosis
-
-            judge_score = JudgeScore(
-                status="failed",
-                query_understanding=DimensionDiagnosis(score=0, diagnosis="LLM evaluation failed"),
-                results_relevance=DimensionDiagnosis(score=0, diagnosis="LLM evaluation failed"),
-                result_presentation=DimensionDiagnosis(score=0, diagnosis="LLM evaluation failed"),
-                advanced_features=DimensionDiagnosis(score=0, diagnosis="LLM evaluation failed"),
-                error_handling=DimensionDiagnosis(score=0, diagnosis="LLM evaluation failed"),
-                rationale=f"LLM evaluation failed: {e}",
-                issues=["LLM evaluation failed -- scores are degraded"],
-            )
+            status = getattr(e, "status_code", None)
+            if status in (401, 403, 404):
+                self.unavailable_reason = (
+                    f"Judge rejected the configured credentials or model (HTTP {status})"
+                )
+            return JudgeScore.unscored(self.unavailable_reason or str(e))
 
         logger.info(f"Evaluation complete. FQI score: {judge_score.fqi:.2f}")
 
